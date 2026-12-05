@@ -29,6 +29,8 @@ cd web && python3 -m http.server 8000
 
 `web/` is a static site with no build step and no server code. All data is pre-built in `web/data/` (about 7 MB). A first visit downloads about 2.4 MB including map tiles; hidden layers load only when switched on. MapLibre GL JS and Chart.js load from public CDNs. The base map is OpenFreeMap, which needs no API key, and the satellite view uses Esri World Imagery.
 
+> **Repository status:** this repo currently contains the data pipeline, inputs and logo assets, plus the generated logo files in `web/img/`. The static site files (`web/index.html`, `web/css/`, `web/js/`) and the pre-built `web/data/` still need to be added to the repo. `web/data/` can be regenerated with `pipeline/run_all.sh` (see §8).
+
 For a public link, host `web/` on a static host such as GitHub Pages, Netlify or Cloudflare Pages. These compress files and cache them close to visitors. `python3 -m http.server` does neither, so it is slow when shared through a tunnel.
 
 ---
