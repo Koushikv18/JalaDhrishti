@@ -314,7 +314,7 @@ export async function renderCascade(el, map) {
   let forecastMeta = null;
 
   el.innerHTML = `<h2>AQUA CASCADE Simulator</h2>
-    <p class="muted"><span class="badge Derived">SCS-CN Physics</span> Runoff depth &amp; routed volume (L, m³/s 24h eq.) from ESA WorldCover CN (<b>assumption</b>: HSG C, AMC II) + HydroRIVERS accumulation.</p>
+    <p class="muted"><span class="badge Derived">SCS-CN Physics</span> <b>How to read this:</b> Pick a storm depth (or fetch tomorrow's forecast) and optionally block a reach to see SCS-CN runoff accumulate downstream (<code>ML</code> and 24-hour <code>m³/s</code> equivalent). Colours show priority from Low (green) to Critical (dark red); use the Top 10 table below to test which single fixes cut downstream risk most.</p>
     <div class="notice" style="padding:7px 10px">
       <b id="c-lake-kpi">Lost lakes could have held about – billion litres.</b>
       <div class="muted" id="c-lake-sub"></div>
@@ -375,6 +375,7 @@ export async function renderCascade(el, map) {
     el.querySelector('#c-lake-kpi').textContent = `Lost lakes could have held about ${blIn.toFixed(2)} billion litres.`;
     el.querySelector('#c-lake-sub').textContent = `${fmt(lostHa, 1)} ha inside valley × ${depth.toFixed(1)} m (${blBuf.toFixed(2)}B L w/ 1.3 km buffer, deduplicated).`;
 
+    const refBaseline = simulateCascade(casc, graph, { rainMm: 90, blockId: null, depthM: depth });
     const baseSim = simulateCascade(casc, graph, { rainMm: rain, blockId, depthM: depth });
 
     // Build active intervention sets
@@ -418,8 +419,33 @@ export async function renderCascade(el, map) {
       map.getSource('cascade-net').setData(colored);
     }
 
+    // Highlight blocked reach (hop 0) and downstream propagation hop-by-hop
+    if (map.getSource('cascade-hops')) {
+      const hopFeats = [];
+      if (blockId && graph.byId.has(blockId)) {
+        let cur = blockId, hop = 0;
+        const seenH = new Set();
+        while (cur && graph.byId.has(cur) && !seenH.has(cur)) {
+          seenH.add(cur);
+          const rf = riverFeatById.get(cur);
+          if (rf) {
+            hopFeats.push({
+              ...rf,
+              properties: { ...rf.properties, hop, hop_label: hop === 0 ? 'BLOCKED' : `Hop +${hop}` },
+            });
+          }
+          cur = graph.byId.get(cur).next;
+          hop++;
+        }
+      }
+      map.getSource('cascade-hops').setData({ type: 'FeatureCollection', features: hopFeats });
+    }
+
     const totalLocalML = [...sim.localM3.values()].reduce((a, b) => a + b, 0) / 1000;
     const outletNode = casc.nodes.find(n => n.next === 0) || casc.nodes.reduce((a, b) => (sim.routedM3.get(b.id) > sim.routedM3.get(a.id) ? b : a));
+    const refOutletML = (refBaseline.routedM3.get(outletNode.id) || 0) / 1000;
+    const refHighCnt = casc.nodes.filter(n => refBaseline.scores.get(n.id) >= 50).length;
+    const refRiskSum = [...refBaseline.scores.values()].reduce((a, b) => a + b, 0);
     const baseOutletML = (baseSim.routedM3.get(outletNode.id) || 0) / 1000;
     const outletML = (sim.routedM3.get(outletNode.id) || 0) / 1000;
     const outletM3s = (sim.routedM3.get(outletNode.id) || 0) / 86400;
@@ -431,8 +457,17 @@ export async function renderCascade(el, map) {
     const crit = casc.nodes.filter(n => sim.scores.get(n.id) >= 75);
     const affectedWards = [...new Set(high.flatMap(n => n.wards))];
     const noAuditCount = casc.nodes.filter(n => !n.has_audit_data).length;
+    const topReach = high[0] || [...casc.nodes].sort((a, b) => sim.scores.get(b.id) - sim.scores.get(a.id))[0];
+    const topWardsTxt = affectedWards.length ? affectedWards.slice(0, 4).join(', ') : (topReach?.wards?.slice(0, 3).join(', ') || 'downstream corridor');
+    const soWhat = topReach
+      ? `Act first on <b>Reach ${topReach.id}</b> (priority ${sim.scores.get(topReach.id)}/100, routed ${fmt((sim.routedM3.get(topReach.id) || 0) / 1000, 0)} ML${topReach.bottlenecks ? `, ${topReach.bottlenecks} bottleneck(s)` : ''}${topReach.lost_lakes ? `, ${topReach.lost_lakes} lost lake(s)` : ''}) and wards <b>${esc(topWardsTxt)}</b> — ${blockId ? 'the simulated blockage amplifies downstream surge along the highlighted hops, while ' : ''}high urban CN (${topReach.cn}) and upstream convergence concentrate flow there.`
+      : '';
 
     el.querySelector('#c-out').innerHTML = `
+      <div class="stopcard" style="min-height:0;padding:8px 10px">
+        <div><b>Baseline (90 mm open) vs Scenario:</b> Outlet <b>${fmt(refOutletML, 0)} → ${fmt(outletML, 0)} ML</b> · High+ reaches <b>${refHighCnt} → ${high.length}</b> · Risk sum <b>${refRiskSum} → ${afterRiskSum}</b></div>
+        <div class="muted" style="margin-top:4px"><b>So what:</b> ${soWhat}</div>
+      </div>
       <div class="kpis">
         <div class="kpi"><b>${fmt(totalLocalML, 0)} ML</b><span>total storm runoff (${fmt(totalLocalML / 1000, 2)}B L)</span></div>
         <div class="kpi"><b>${fmt(outletM3s, 1)} m³/s</b><span>outlet 24h eq. (${fmt(outletML, 0)} ML)</span></div>

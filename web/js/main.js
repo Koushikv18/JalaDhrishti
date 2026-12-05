@@ -200,6 +200,14 @@ function initTraceOverlays() {
   map.addLayer({ id: 'sel-ws-edge', source: 'sel-ws', type: 'line', paint: { 'line-color': '#b36b00', 'line-width': 2 } });
   map.addSource('cascade-net', { type: 'geojson', data: EMPTY });
   map.addLayer({ id: 'cascade-net', source: 'cascade-net', type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['coalesce', ['get', 'risk_color'], '#3a7d44'], 'line-width': 4.5 } });
+  map.addSource('cascade-hops', { type: 'geojson', data: EMPTY });
+  map.addLayer({ id: 'cascade-hops', source: 'cascade-hops', type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': ['case', ['==', ['get', 'hop'], 0], '#ffae00', '#7a4fa0'], 'line-width': ['case', ['==', ['get', 'hop'], 0], 10, ['max', 5, ['-', 9, ['get', 'hop']]]], 'line-opacity': 0.75 } });
+  if (map.getStyle()?.glyphs) {
+    map.addLayer({ id: 'cascade-hop-labels', source: 'cascade-hops', type: 'symbol',
+      layout: { 'symbol-placement': 'line-center', 'text-field': ['get', 'hop_label'], 'text-font': ['Noto Sans Bold'], 'text-size': 11, 'text-allow-overlap': true },
+      paint: { 'text-color': '#3b2a1a', 'text-halo-color': '#fffaf0', 'text-halo-width': 1.6 } });
+  }
   for (const [id, color] of [['trace-up', '#e08a00'], ['trace-down', '#c0392b']]) {
     map.addSource(id, { type: 'geojson', data: EMPTY });
     map.addLayer({ id, source: id, type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': color, 'line-width': 3.5 } });
@@ -207,7 +215,7 @@ function initTraceOverlays() {
 }
 function clearTrace() {
   clearInterval(traceTimer);
-  for (const id of ['sel-ws', 'cascade-net', 'trace-up', 'trace-down']) map.getSource(id)?.setData(EMPTY);
+  for (const id of ['sel-ws', 'cascade-net', 'cascade-hops', 'trace-up', 'trace-down']) map.getSource(id)?.setData(EMPTY);
 }
 
 async function traceReach(feature) {
