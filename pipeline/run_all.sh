@@ -13,3 +13,4 @@ $PY 05_observations.py   # rainfall QC, reservoir / discharge / groundwater seri
 $PY 06_context.py        # OSM infrastructure + admin boundaries
 $PY 07_story.py        # Water Journey: landmarks, river path + profile, route to the sea
 $PY 08_official.py     # India-WRIS outline, command areas, NRLD dams + cross-checks -> validation.json
+$PY 09_rain_summary.py   # offline rainfall summary for the web app (needs only Inputs/)

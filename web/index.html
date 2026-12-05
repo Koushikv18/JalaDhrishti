@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JalaDrishti · Ghataprabha sub-basin explorer</title>
+<meta name="description" content="Interactive map and guided story of the Ghataprabha sub-basin (Krishna basin, Karnataka).">
+<link rel="icon" href="img/favicon.png">
+<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="topbar">
+  <img class="logo" src="img/logo.png" alt="JalaDrishti">
+  <nav id="nav" aria-label="Views">
+    <button data-view="journey" class="active">Water Journey</button>
+    <button data-view="explorer">Explorer</button>
+    <button data-view="review">Data Review</button>
+    <button data-view="sources">Sources</button>
+  </nav>
+</header>
+<main class="layout">
+  <section class="mapcard" aria-label="Map">
+    <div id="map"></div>
+    <button id="layers-btn" class="mapbtn" aria-expanded="false">Layers</button>
+    <div id="layer-panel" class="floating" hidden></div>
+    <input id="search" class="mapsearch" type="search" placeholder="Search gauges, reservoirs, wells, rivers…" autocomplete="off" aria-label="Search the map">
+    <ul id="search-results" class="floating results" hidden></ul>
+    <div class="mapctl">
+      <button id="whole" title="Whole basin">⌂</button>
+      <button id="shot" title="Save map as PNG">📷</button>
+    </div>
+    <div id="map-note" class="map-note" hidden></div>
+  </section>
+  <aside id="panel" class="sidepanel" aria-live="polite"></aside>
+</main>
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
