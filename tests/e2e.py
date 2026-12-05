@@ -245,6 +245,81 @@ with sync_playwright() as p:
     check(csv_txt.startswith("rank,type,name,lat,lon,reach,cost,crew,start_day,end_day,overflow_avoided_ML"),
           "plan: downloads CSV with exact required columns")
 
+    # Authority AI advice (mocked proxy) & proxy-error offline fallback
+    pg.route("**/advise*", lambda r: r.fulfill(
+        status=200,
+        content_type="application/json",
+        body=json.dumps({
+            "mode": "authority",
+            "language": "en",
+            "model": "gemini-mock-flash",
+            "advice": {
+                "summary_line": "Mock summary for 100 mm storm.",
+                "items": [{
+                    "id": "mock_1",
+                    "reach_or_location": "Nayandahalli pinch reach",
+                    "work_type": "maintenance",
+                    "what_is_wrong": "High silt bottlenecks in context",
+                    "why": "Clearing clogged culverts lowers upstream ponding.",
+                    "urgency": "High",
+                    "expected_effect": "Reduces local overflow under 100 mm storm",
+                    "side_effects": "Monitor downstream pinch",
+                    "dependencies": "none",
+                    "effort_tier": "medium",
+                }],
+            },
+        }),
+    ))
+    pg.click("#p-ai-btn")
+    pg.wait_for_selector("#p-ai-box .ai-card", timeout=5000)
+    aitxt = pg.inner_text("#p-ai-box")
+    check("AI-generated from our model and data. Check before acting." in aitxt and "Why?" in aitxt and "maintenance" in aitxt,
+          "advisor authority: renders mocked Gemini advice cards with Why? line and disclaimer")
+
+    # Mock proxy error -> triggers offline template fallback
+    pg.unroute("**/advise*")
+    pg.route("**/advise*", lambda r: r.fulfill(status=500, content_type="application/json", body='{"error":"Mock server down"}'))
+    pg.click("#p-ai-btn")
+    pg.wait_for_selector("#p-ai-box .ai-card", timeout=5000)
+    check("Template advice (AI unavailable)" in pg.inner_text("#p-ai-box"),
+          "advisor authority: proxy failure cleanly displays offline template fallback")
+
+    # Citizen "Report an issue" panel (mocked response) + copy button + unverified tags
+    pg.unroute("**/advise*")
+    pg.route("**/advise*", lambda r: r.fulfill(
+        status=200,
+        content_type="application/json",
+        body=json.dumps({
+            "mode": "citizen",
+            "language": "en",
+            "model": "gemini-mock-flash",
+            "advice": {
+                "issue_type": "Blocked drain",
+                "what_we_know_about_this_location": "Near Kengeri drain in Vrishabhavati valley.",
+                "escalation_steps": [
+                    {
+                        "step": 1,
+                        "authority": "Civic grievance app",
+                        "channel": "UNVERIFIED - fill in",
+                        "last_verified": None,
+                        "what_to_attach": "Location and photo",
+                        "follow_up_after_days": 3,
+                    },
+                ],
+                "draft_complaint": "Subject: Blocked drain near Kengeri.",
+                "safety_note": "Avoid standing water.",
+            },
+        }),
+    ))
+    pg.click("#nav button[data-view='report']")
+    pg.wait_for_selector("#r-submit-btn", timeout=5000)
+    pg.click("#r-submit-btn")
+    pg.wait_for_selector("#r-draft", timeout=5000)
+    rtxt = pg.inner_text("#r-out")
+    check("Escalation steps" in rtxt and "unverified" in rtxt.lower() and "Blocked drain near Kengeri" in pg.input_value("#r-draft"),
+          "advisor citizen: renders escalation steps with unverified label and editable complaint draft")
+    pg.unroute("**/advise*")
+
     # About the data
     pg.click("#nav button[data-view='sources']")
     pg.wait_for_selector("#panel .source-card", timeout=5000)

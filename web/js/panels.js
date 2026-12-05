@@ -5,6 +5,8 @@ import {
   buildInterventionCatalogue, optimisePlan, runBaselines, runBudgetSweep,
   planToCsv, CREW_TYPES, CREW_LABELS,
 } from './plan.js';
+import { buildAuthorityContext, buildCitizenContext, requestAdvice } from './advisor.js';
+import { buildOfflineFallback } from './advisor_fallback.js';
 
 export { scsRunoffMm, buildCascadeGraph, simulateCascade };
 
@@ -966,9 +968,17 @@ export async function renderCascade(el, map, lang = 'en') {
   const encroachedReaches = new Set(
     (interventionsData?.candidates || []).filter(c => c.type === 'encroachment_removal').map(c => c.reach)
   );
+  const encroachShareByReach = new Map();
+  for (const n of casc.nodes) {
+    const segs = interventionsData?.candidates?.find(c => c.type === 'encroachment_removal' && c.reach === n.id)?.encroached_segments || 0;
+    const totSegs = Math.max(1, n.typology_segments || segs || 1);
+    encroachShareByReach.set(n.id, segs > 0 ? Math.min(1, Math.max(0.35, segs / totSegs)) : 0);
+  }
   const pinnedIds = new Set();
   const excludedIds = new Set();
   let lastPlan = null;
+  let lastSim = null;
+  let lastRanked = [];
   let planMapActive = false;
   let sweepChart = null;
   let overrideFilter = '';
@@ -1043,10 +1053,12 @@ export async function renderCascade(el, map, lang = 'en') {
       </div>
       <div class="row no-print" style="flex-wrap:wrap;gap:6px;margin:8px 0">
         <button id="p-run-btn" type="button" class="btn">Generate / Update Plan</button>
+        <button id="p-ai-btn" type="button" class="btn">${kn ? 'AI ಸಲಹೆ' : 'AI advice'}</button>
         <button id="p-map-toggle" type="button" class="btn ghost" title="Toggle map reaches between baseline scenario and after-plan">Map: Baseline</button>
         <button id="p-csv-btn" type="button" class="btn ghost">Download CSV</button>
         <button id="p-print-btn" type="button" class="btn ghost">Print one-page plan</button>
       </div>
+      <div id="p-ai-box" class="ai-box" aria-live="polite"></div>
       <details id="p-overrides-box" class="no-print"><summary>Pin or exclude specific interventions (<span id="p-ovr-count">0</span> active)</summary>
         <div id="p-overrides-body"></div>
       </details>
@@ -1403,6 +1415,8 @@ export async function renderCascade(el, map, lang = 'en') {
     }).sort((a, b) => (b.riskDrop - a.riskDrop) || (b.storedML - a.storedML)).slice(0, 10);
 
     paintMapFromSim(planMapActive && lastPlan ? lastPlan.afterSim : sim);
+    lastSim = sim;
+    lastRanked = ranked;
     if (map.getSource('cascade-hops')) {
       const hopFeats = [];
       if (blockId && graph.byId.has(blockId)) {
@@ -1598,6 +1612,64 @@ export async function renderCascade(el, map, lang = 'en') {
   });
 
   el.querySelector('#p-run-btn').onclick = () => runPlan({ activateMap: true });
+  el.querySelector('#p-ai-btn').onclick = async () => {
+    const aiBtn = el.querySelector('#p-ai-btn');
+    const aiBox = el.querySelector('#p-ai-box');
+    aiBtn.disabled = true;
+    aiBox.innerHTML = `<div class="notice">${kn ? 'AI ಸಲಹೆ ಪಡೆಯಲಾಗುತ್ತಿದೆ…' : 'Generating structured advice from current model data…'}</div>`;
+    const sliderRain = +el.querySelector('#c-rain').value;
+    const rainMm = forecastRainMm != null ? forecastRainMm : sliderRain;
+    const depthM = +el.querySelector('#c-depth').value;
+    const blockId = +el.querySelector('#c-block').value || null;
+    const ctx = buildAuthorityContext({
+      rainMm,
+      depthM,
+      blockId,
+      forecastMeta,
+      sim: planMapActive && lastPlan ? lastPlan.afterSim : lastSim,
+      nodes: casc.nodes,
+      plan: lastPlan,
+      ranked: lastRanked,
+      encroachShareByReach,
+      labelFn: stretchLabel,
+    });
+    let res;
+    let errMsg = null;
+    try {
+      res = await requestAdvice({ mode: 'authority', context: ctx, language: kn ? 'kn' : 'en' });
+    } catch (err) {
+      errMsg = err?.message || 'AI proxy unavailable';
+      res = buildOfflineFallback({ mode: 'authority', context: ctx, language: kn ? 'kn' : 'en' });
+    } finally {
+      aiBtn.disabled = false;
+    }
+    const items = res?.advice?.items || [];
+    aiBox.innerHTML = `
+      <div class="notice" style="margin:6px 0">
+        ${res.source === 'fallback'
+          ? `<b>${esc(res.banner)}</b>${errMsg ? ` <small class="muted">(${esc(errMsg)})</small>` : ''}<br>`
+          : `<b>${kn ? 'Gemini AI ಸಲಹೆ' : 'AI advisor'}</b> <small class="muted">(${esc(res.model || '')})</small><br>`}
+        <span>${kn ? 'ನಮ್ಮ ಮಾದರಿ ಮತ್ತು ದತ್ತಾಂಶದಿಂದ AI-ರಚಿತವಾಗಿದೆ. ಕ್ರಮ ಕೈಗೊಳ್ಳುವ ಮೊದಲು ಪರಿಶೀಲಿಸಿ.' : 'AI-generated from our model and data. Check before acting.'}</span>
+      </div>
+      ${res?.advice?.summary_line ? `<p class="muted" style="margin:4px 0">${esc(res.advice.summary_line)}</p>` : ''}
+      ${items.map(it => `<div class="ai-card">
+        <div class="ai-card-head">
+          <b>${esc(it.reach_or_location || it.id)}</b>
+          <span>
+            <span class="badge Derived">${esc(it.work_type)}</span>
+            <span class="badge ${it.effort_tier === 'high' ? 'Reference' : it.effort_tier === 'medium' ? 'Estimated' : 'Observed'}">${esc(it.effort_tier)} effort</span>
+          </span>
+        </div>
+        <p style="margin:4px 0"><b>What is wrong:</b> ${esc(it.what_is_wrong)}</p>
+        <p style="margin:4px 0"><b>Why?</b> ${esc(it.why)}</p>
+        <div class="ai-meta">
+          <span><b>Urgency:</b> ${esc(it.urgency)}</span>
+          <span><b>Effect:</b> ${esc(it.expected_effect)}</span>
+          <span><b>Dependencies:</b> ${esc(it.dependencies)}</span>
+          <span><b>Side effects:</b> ${esc(it.side_effects)}</span>
+        </div>
+      </div>`).join('')}`;
+  };
   el.querySelector('#p-map-toggle').onclick = () => {
     planMapActive = !planMapActive;
     if (lastPlan && lastBaselines && lastSweep) renderPlanResults(lastPlan, lastBaselines, lastSweep);
@@ -1620,4 +1692,166 @@ export async function renderCascade(el, map, lang = 'en') {
 
   run();
   runPlan({ activateMap: false });
+}
+
+export async function renderReport(el, { map, loaded, lang = 'en' } = {}) {
+  const kn = lang === 'kn';
+  const [dirData, rain] = await Promise.all([
+    loadJSON('escalation_directory.json'),
+    loadJSON('rain_summary.json'),
+  ]);
+  const directoryEntries = dirData?.entries || [];
+  let selectedPt = { lat: 12.94, lon: 77.515 };
+  let selectedNearest = {
+    ward: 'Tap map to auto-detect ward',
+    subbasin: 'Vrishabhavati valley',
+    drain: 'Tap map to match nearest drain',
+    lake: 'Tap map to match nearest lake',
+    floodSpot: 'Tap map to check flood spot',
+  };
+
+  const issueOptions = [
+    { val: 'Blocked drain', lbl: kn ? 'ಕಾಲುವೆ ತಡೆಹಿಡಿದಿದೆ' : 'Blocked drain' },
+    { val: 'Flooding now', lbl: kn ? 'ಈಗ ಪ್ರವಾಹ / ನೀರು ನುಗ್ಗುತ್ತಿದೆ' : 'Flooding now' },
+    { val: 'Encroached drain', lbl: kn ? 'ಕಾಲುವೆ ಅಂಚಿನ ಅತಿಕ್ರಮಣ' : 'Encroached drain' },
+    { val: 'Lake dumping / encroachment', lbl: kn ? 'ಕೆರೆಯಲ್ಲಿ ಕಸ / ಅತಿಕ್ರಮಣ' : 'Lake dumping / encroachment' },
+    { val: 'Damaged culvert', lbl: kn ? 'ಹಾನಿಗೊಳಗಾದ ಮೋರಿ / ಸೇತುವೆ' : 'Damaged culvert' },
+  ];
+
+  el.innerHTML = `<h2>${kn ? 'ಸಮಸ್ಯೆ ವರದಿ ಮಾಡಿ' : 'Report an issue'}</h2>
+    <div class="what-box">
+      <b>${kn ? 'ನಾಗರಿಕ ಸಹಾಯ:' : 'Citizen escalation guide'}</b>
+      <p style="margin:4px 0 0">${kn
+        ? 'ನಕ್ಷೆಯ ಮೇಲೆ ಯಾವುದೇ ಸ್ಥಳವನ್ನು ಒತ್ತಿ, ಸಮಸ್ಯೆಯ ಪ್ರಕಾರ ಆಯ್ಕೆಮಾಡಿ ಮತ್ತು ಹಂತಹಂತದ ದೂರು ಯೋಜನೆ ಹಾಗೂ ಕರಡು ಪತ್ರ ಪಡೆಯಿರಿ.'
+        : 'Tap any spot on the map, pick the issue type, and get an ordered escalation checklist plus an editable complaint draft.'}</p>
+    </div>
+    <div id="r-loc-box" class="stopcard" style="min-height:0;padding:8px 10px"></div>
+    <div style="margin:8px 0">
+      <label for="r-issue" style="font-weight:700;display:block;margin-bottom:4px">${kn ? 'ಸಮಸ್ಯೆಯ ಪ್ರಕಾರ:' : 'Issue type'}</label>
+      <select id="r-issue" style="width:100%;min-height:44px;padding:8px;border:1.5px solid var(--ink);border-radius:8px;background:var(--card);color:var(--ink);font:inherit">
+        ${issueOptions.map(o => `<option value="${esc(o.val)}">${esc(o.lbl)}</option>`).join('')}
+      </select>
+    </div>
+    <div style="margin:8px 0">
+      <label for="r-desc" style="font-weight:700;display:block;margin-bottom:4px">${kn ? 'ವಿವರಣೆ (ಐಚ್ಛಿಕ):' : 'Description (optional)'}</label>
+      <textarea id="r-desc" rows="2" placeholder="${kn ? 'ಉದಾ: ಮಳೆನೀರು ಮೋರಿ ಹತ್ತಿರ ನಿಂತಿದೆ…' : 'e.g. Water backing up behind culvert near bus stop…'}" style="width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;font:inherit"></textarea>
+    </div>
+    <div style="margin:8px 0">
+      <label style="font-weight:700;display:block;margin-bottom:4px">${kn ? 'ಫೋಟೋ ಲಗತ್ತು (ನಮೂನೆ):' : 'Photo attachment (placeholder)'}</label>
+      <input id="r-photo" type="file" accept="image/*" style="font-size:12px">
+      <div class="muted" id="r-photo-note" style="font-size:11px">Placeholder only — photos stay local in your browser preview and are not uploaded.</div>
+    </div>
+    <button id="r-submit-btn" type="button" class="btn" style="width:100%">${kn ? 'ದೂರು ಯೋಜನೆ ಮತ್ತು ಕರಡು ಪಡೆಯಿರಿ' : 'Get escalation plan & draft'}</button>
+    <div id="r-out" class="ai-box" aria-live="polite"></div>`;
+
+  const renderLocBox = () => {
+    const n = selectedNearest;
+    el.querySelector('#r-loc-box').innerHTML = `
+      <b>${kn ? 'ಆಯ್ದ ಸ್ಥಳ:' : 'Selected location:'}</b> ${selectedPt.lat.toFixed(4)}°N, ${selectedPt.lon.toFixed(4)}°E<br>
+      <small class="muted">${kn ? 'ವಾರ್ಡ್:' : 'Ward:'} <b>${esc(n.ward || 'not in our data')}</b> · ${kn ? 'ಕಾಲುವೆ:' : 'Drain:'} ${esc(n.drain || 'not in our data')}</small>`;
+  };
+  renderLocBox();
+
+  el.querySelector('#r-photo').onchange = e => {
+    const f = e.target.files?.[0];
+    el.querySelector('#r-photo-note').textContent = f
+      ? `Selected locally: ${f.name} (placeholder only — not uploaded)`
+      : 'Placeholder only — photos stay local in your browser preview and are not uploaded.';
+  };
+
+  const generateReport = async () => {
+    const btn = el.querySelector('#r-submit-btn');
+    const out = el.querySelector('#r-out');
+    const issueType = el.querySelector('#r-issue').value;
+    const description = el.querySelector('#r-desc').value.trim();
+    const floodingNow = issueType === 'Flooding now';
+
+    btn.disabled = true;
+    out.innerHTML = `<div class="notice">${kn ? 'ದೂರು ಹಂತಗಳನ್ನು ತಯಾರಿಸಲಾಗುತ್ತಿದೆ…' : 'Preparing escalation steps & complaint draft…'}</div>`;
+
+    const ctx = buildCitizenContext({
+      lat: selectedPt.lat,
+      lon: selectedPt.lon,
+      issueType,
+      description,
+      floodingNow,
+      nearest: selectedNearest,
+      rainMm: rain?.rows?.[rain.rows.length - 1]?.total ?? null,
+      directoryEntries,
+    });
+
+    let res;
+    let errMsg = null;
+    try {
+      res = await requestAdvice({ mode: 'citizen', context: ctx, language: kn ? 'kn' : 'en' });
+    } catch (err) {
+      errMsg = err?.message || 'AI proxy unavailable';
+      res = buildOfflineFallback({ mode: 'citizen', context: ctx, language: kn ? 'kn' : 'en' });
+    } finally {
+      btn.disabled = false;
+    }
+
+    const adv = res.advice || {};
+    const steps = Array.isArray(adv.escalation_steps) ? adv.escalation_steps : [];
+    out.innerHTML = `
+      <div class="notice" style="margin:8px 0">
+        ${res.source === 'fallback'
+          ? `<b>${esc(res.banner)}</b>${errMsg ? ` <small class="muted">(${esc(errMsg)})</small>` : ''}<br>`
+          : `<b>${kn ? 'Gemini AI ಸಲಹೆ' : 'AI advisor'}</b> <small class="muted">(${esc(res.model || '')})</small><br>`}
+        <span>${kn ? 'ನಮ್ಮ ಮಾದರಿ ಮತ್ತು ದತ್ತಾಂಶದಿಂದ AI-ರಚಿತವಾಗಿದೆ. ಕ್ರಮ ಕೈಗೊಳ್ಳುವ ಮೊದಲು ಪರಿಶೀಲಿಸಿ.' : 'AI-generated from our model and data. Check before acting.'}</span>
+      </div>
+      <div class="stopcard" style="min-height:0;padding:8px 10px">
+        <b>What we know about this location:</b>
+        <p style="margin:4px 0 0">${esc(adv.what_we_know_about_this_location || 'not in our data')}</p>
+      </div>
+      ${adv.safety_note ? `<div class="notice" style="border-color:var(--red);background:#fdecea"><b>Safety:</b> ${esc(adv.safety_note)}</div>` : ''}
+      <h3>${kn ? 'ದೂರು ಸಲ್ಲಿಕೆ ಹಂತಗಳು' : 'Escalation steps'}</h3>
+      ${steps.map(s => {
+        const unver = !s.last_verified;
+        return `<div class="step-card">
+          <div class="ai-card-head">
+            <b>Step ${s.step}: ${esc(s.authority)}</b>
+            ${unver ? '<span class="badge Placeholder">unverified</span>' : `<small class="muted">Verified: ${esc(s.last_verified)}</small>`}
+          </div>
+          <div style="font-size:13px"><b>Channel:</b> ${esc(s.channel)}</div>
+          <div class="muted"><b>Attach:</b> ${esc(s.what_to_attach)} · <b>Follow up after:</b> ${s.follow_up_after_days} day(s)</div>
+        </div>`;
+      }).join('')}
+      <h3>${kn ? 'ಕರಡು ದೂರು (ತಿದ್ದುಪಡಿ ಮಾಡಬಹುದು)' : 'Draft complaint (editable)'}</h3>
+      <textarea id="r-draft" class="ai-draft">${esc(adv.draft_complaint || '')}</textarea>
+      <div class="row" style="margin:6px 0">
+        <button id="r-copy-btn" type="button" class="btn ghost">${kn ? 'ನಕಲಿಸಿ' : 'Copy complaint'}</button>
+      </div>`;
+
+    out.querySelector('#r-copy-btn').onclick = async () => {
+      const txt = out.querySelector('#r-draft').value;
+      const copyBtn = out.querySelector('#r-copy-btn');
+      try {
+        await navigator.clipboard?.writeText(txt);
+      } catch {
+        out.querySelector('#r-draft').select();
+      }
+      copyBtn.textContent = kn ? 'ನಕಲಿಸಲಾಗಿದೆ!' : 'Copied!';
+      setTimeout(() => { copyBtn.textContent = kn ? 'ನಕಲಿಸಿ' : 'Copy complaint'; }, 1500);
+    };
+  };
+
+  el.querySelector('#r-submit-btn').onclick = generateReport;
+
+  return {
+    setLocation(lngLat, ctx) {
+      selectedPt = { lat: lngLat.lat, lon: lngLat.lng };
+      selectedNearest = {
+        ward: ctx?.nw?.f?.properties?.name || 'not in our data',
+        subbasin: ctx?.ns?.f?.properties?.name || 'Vrishabhavati valley',
+        drain: ctx?.nd ? `${ctx.nd.f.properties.name || 'Drain'} (${Math.round(ctx.nd.distKm * 1000)} m)` : 'not in our data',
+        drainM: ctx?.nd ? Math.round(ctx.nd.distKm * 1000) : null,
+        lake: ctx?.nl ? `${ctx.nl.f.properties.name || 'Lake'} (${Math.round(ctx.nl.distKm * 1000)} m)` : 'not in our data',
+        lakeM: ctx?.nl ? Math.round(ctx.nl.distKm * 1000) : null,
+        floodSpot: ctx?.nf ? `${ctx.nf.f.properties.name || 'Flood spot'} (${Math.round(ctx.nf.distKm * 1000)} m)` : 'not in our data',
+        floodM: ctx?.nf ? Math.round(ctx.nf.distKm * 1000) : null,
+      };
+      renderLocBox();
+    },
+  };
 }

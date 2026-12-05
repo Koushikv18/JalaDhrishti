@@ -284,6 +284,12 @@ details>div{padding:10px 12px}
 .gantt-lbl{width:118px;flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .gantt-track{flex:1;position:relative;height:14px;background:var(--line);border-radius:4px;overflow:hidden}
 .gantt-seg{position:absolute;top:1px;bottom:1px;border-radius:3px;background:var(--blue);color:#fff;font-size:9px;line-height:12px;padding:0 3px;overflow:hidden;white-space:nowrap}
+.ai-box{margin-top:8px}
+.ai-card{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--blue);border-radius:10px;padding:10px 12px;margin:8px 0}
+.ai-card-head{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px}
+.ai-meta{display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:6px}
+.ai-draft{width:100%;min-height:130px;padding:8px;border:1px solid var(--line);border-radius:8px;font:inherit;background:var(--card);color:var(--ink)}
+.step-card{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0}
 
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 

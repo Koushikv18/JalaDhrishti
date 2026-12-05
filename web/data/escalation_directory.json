@@ -1,0 +1,68 @@
+{
+  "note": "Escalation directory for Vrishabhavati / Bengaluru citizen reporting. Fill in verified channels and numbers before public launch; any entry with last_verified: null is displayed as unverified.",
+  "entries": [
+    {
+      "id": "emergency_112",
+      "name": "Emergency Response (112)",
+      "role": "Immediate life-safety / active flooding emergency",
+      "channel": "UNVERIFIED - fill in",
+      "number": "UNVERIFIED - fill in",
+      "url": "UNVERIFIED - fill in",
+      "last_verified": null
+    },
+    {
+      "id": "civic_app",
+      "name": "Civic grievance app",
+      "role": "Ward-level drain blockages, overflowing manholes, and street waterlogging tickets",
+      "channel": "UNVERIFIED - fill in",
+      "number": "UNVERIFIED - fill in",
+      "url": "UNVERIFIED - fill in",
+      "last_verified": null
+    },
+    {
+      "id": "ward_engineer",
+      "name": "Ward or zone engineer office",
+      "role": "Stormwater drain (Raja Kaluve) desilting, culvert clearing, and local repairs",
+      "channel": "UNVERIFIED - fill in",
+      "number": "UNVERIFIED - fill in",
+      "url": "UNVERIFIED - fill in",
+      "last_verified": null
+    },
+    {
+      "id": "greater_bengaluru_authority",
+      "name": "Greater Bengaluru Authority",
+      "role": "City-level stormwater coordination and arterial drainage escalation",
+      "channel": "UNVERIFIED - fill in",
+      "number": "UNVERIFIED - fill in",
+      "url": "UNVERIFIED - fill in",
+      "last_verified": null
+    },
+    {
+      "id": "lake_authority",
+      "name": "Lake authority",
+      "role": "Lake bund breaches, sewage inflows into lakes, and lake rejuvenation jurisdiction",
+      "channel": "UNVERIFIED - fill in",
+      "number": "UNVERIFIED - fill in",
+      "url": "UNVERIFIED - fill in",
+      "last_verified": null
+    },
+    {
+      "id": "lokayukta",
+      "name": "Lokayukta",
+      "role": "Formal escalation when civic grievances remain unresolved or neglected",
+      "channel": "UNVERIFIED - fill in",
+      "number": "UNVERIFIED - fill in",
+      "url": "UNVERIFIED - fill in",
+      "last_verified": null
+    },
+    {
+      "id": "national_green_tribunal",
+      "name": "National Green Tribunal",
+      "role": "Environmental / wetland and buffer-zone protection tribunal",
+      "channel": "UNVERIFIED - fill in",
+      "number": "UNVERIFIED - fill in",
+      "url": "UNVERIFIED - fill in",
+      "last_verified": null
+    }
+  ]
+}

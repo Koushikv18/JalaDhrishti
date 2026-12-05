@@ -2,7 +2,7 @@ import { loadJSON, clearLoadCache, esc, fmt, buildTopology, upstreamLevels, down
 import { LAYERS, THEMES, addLayer, layerIds, setOpacity } from './layers.js';
 import { renderLegend } from './legend.js';
 import { renderStory, stopStory } from './story.js';
-import { renderStart, renderReview, renderCascade, downloadWardCard, featureCard, destroyCharts, reachCard, watershedCard, resolveWardFeature } from './panels.js';
+import { renderStart, renderReview, renderCascade, renderReport, downloadWardCard, featureCard, destroyCharts, reachCard, watershedCard, resolveWardFeature } from './panels.js';
 
 const BOUNDS = [[77.38, 12.85], [77.61, 13.05]]; // Vrishabhavati valley extent
 const FIRST_TIP_KEY = 'jala_first_tip_seen_v1';
@@ -31,6 +31,7 @@ const state = {
 };
 let story = null;
 let startHandle = null;
+let reportHandle = null;
 let demoTimer = null;
 
 function updateLegend() {
@@ -48,6 +49,7 @@ export const I18N = {
     journey: 'The Story',
     cascade: 'What if it rains?',
     explorer: 'Explore the map',
+    report: 'Report an issue',
     review: 'Rain & Complaints',
     sources: 'About the data',
     demoBtn: '▶ Quick tour',
@@ -95,6 +97,7 @@ export const I18N = {
     journey: 'ಕಣಿವೆ ಕಥೆ',
     cascade: 'ಮಳೆ ಬಂದರೆ?',
     explorer: 'ನಕ್ಷೆ ನೋಡಿ',
+    report: 'ಸಮಸ್ಯೆ ವರದಿ ಮಾಡಿ',
     review: 'ಮಳೆ ಮತ್ತು ದೂರುಗಳು',
     sources: 'ಮಾಹಿತಿಯ ಬಗ್ಗೆ',
     demoBtn: '▶ ತ್ವರಿತ ನೋಟ',
@@ -374,7 +377,7 @@ function stopDemo() {
 async function setView(v, keepDemo = false) {
   if (!keepDemo) stopDemo();
   state.view = v;
-  stopStory(); destroyCharts(); story = null; startHandle = null; clearTrace();
+  stopStory(); destroyCharts(); story = null; startHandle = null; reportHandle = null; clearTrace();
   panel.scrollTop = 0; // Always reset panel scroll to top on tab switch
   const T = I18N[state.lang];
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
@@ -419,6 +422,9 @@ async function setView(v, keepDemo = false) {
         panel.querySelector('#lens-desc').textContent = l.desc;
       };
     });
+  } else if (v === 'report') {
+    await api.setScene(['basin', 'wards', 'flood_prone', 'lakes_existing', 'lakes_lost', 'primary_drains'], { pitch: 0, bearing: 0 });
+    reportHandle = await renderReport(panel, { map, loaded, lang: state.lang });
   } else if (v === 'review') {
     await api.setScene(['basin', 'wards', 'flood_prone', 'primary_drains'], { pitch: 0, bearing: 0 });
     await renderReview(panel, state.lang);
@@ -733,6 +739,10 @@ function wireInteractions() {
     if (state.view === 'journey') return;
     if (state.view === 'start' && startHandle) {
       startHandle.showResultFor(e.lngLat, { updateHash: true });
+      return;
+    }
+    if (state.view === 'report' && reportHandle) {
+      reportHandle.setLocation(e.lngLat, nearestContext(e.lngLat));
       return;
     }
     let ctx = null;

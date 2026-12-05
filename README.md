@@ -103,14 +103,32 @@ cd web && python3 -m http.server 8000
 
 Then open **http://localhost:8000** in your browser.
 
-### 3. Tests (Model, Plan Generator, and E2E)
-Requires `playwright` (with Chromium installed) and Node.js (`web/js/model.js` and `web/js/plan.js` unit tests run cleanly via Node):
+### 3. Tests (Model, Plan Generator, AI Advisor, and E2E)
+Requires `playwright` (with Chromium installed) and Node.js (`web/js/model.js`, `web/js/plan.js`, `web/js/advisor.js`, and `netlify/functions/advise.js` unit tests run cleanly via Node):
 
 ```powershell
 .\.venv\Scripts\python.exe tests\model_test.py
 .\.venv\Scripts\python.exe tests\plan_test.py
+.\.venv\Scripts\python.exe tests\advisor_test.py
 .\.venv\Scripts\python.exe tests\e2e.py
 ```
+
+---
+
+## AI advisor
+
+JalaDrishti includes a grounded Google Gemini AI explainer (`netlify/functions/advise.js`, prompts in `netlify/functions/prompts.js`) for both **Authority mode** (`AI advice` button inside **What if it rains?**) and **Citizen mode** (**Report an issue** view).
+
+- **How it works:** Deterministic rules in `web/js/advisor.js` precompute `work_type` (`maintenance`, `capacity_restoration`, `encroachment_removal`, `lake_rejuvenation`, `connectivity_repair`, `monitoring`), pack a `< 6 KB` context payload from the on-screen simulation / nearest map layers / `web/data/escalation_directory.json`, and call the server proxy. The proxy sends `x-goog-api-key` to the Gemini `generateContent` REST API with structured JSON `responseSchema`, `temperature: 0.2`, 20 KB body cap, 20 req/10 min per-IP rate limit, and 15 s timeout. When offline or unreachable, `web/js/advisor_fallback.js` renders `"Template advice (AI unavailable)"` using only local model values.
+- **Set the key and model:** Copy `.env.example` to `.env` (never committed; `.env` is in `.gitignore`) and fill in your values:
+  - `GEMINI_API_KEY=<your key from Google AI Studio>`
+  - `GEMINI_MODEL=<a current Gemini Flash model from Google's docs>`
+- **Run locally (PowerShell):**
+  1. Terminal 1 — AI proxy on `http://localhost:8788`: `node proxy/server.js`
+  2. Terminal 2 — static web server: `cd web; ..\.venv\Scripts\python.exe -m http.server 8000`
+  3. Open `http://localhost:8000`.
+- **Deploy on Netlify:** Set `GEMINI_API_KEY` and `GEMINI_MODEL` under **Site configuration -> Environment variables**. Netlify serves `web/` statically and routes `/.netlify/functions/advise` to `netlify/functions/advise.js`.
+- **Limits:** The AI only explains the model numbers and survey data passed in (`"not in our data"` when absent) — it does **not** predict live flood depths, and every contact/channel in `web/data/escalation_directory.json` starts as `"UNVERIFIED - fill in"` (`last_verified: null`) until verified locally.
 
 ---
 

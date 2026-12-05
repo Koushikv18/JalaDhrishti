@@ -1,3 +1,6 @@
+# API keys and local environment overrides
+.env
+
 # Large raw downloads & intermediate cache (~1 GB; exceeds GitHub 100 MB file limit)
 Files/data_raw/
 data_raw/
