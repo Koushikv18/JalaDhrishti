@@ -16,7 +16,7 @@
 <a class="skip-link" href="#panel">Skip to main guide</a>
 <header class="topbar">
   <img class="logo" src="img/logo.png" alt="JalaDrishti · Vrishabhavati">
-  <div class="nav-wrap">
+  <div class="nav-wrap" id="nav-wrap">
     <nav id="nav" aria-label="Main sections">
       <button type="button" data-view="start" class="active">Start here</button>
       <button type="button" data-view="journey">The Story</button>
@@ -27,8 +27,13 @@
     </nav>
   </div>
   <div class="top-actions">
-    <button type="button" id="font-dec" class="btn ghost top-btn" title="Smaller text" aria-label="Decrease text size">A−</button>
-    <button type="button" id="font-inc" class="btn ghost top-btn" title="Larger text" aria-label="Increase text size">A+</button>
+    <div class="aa-group" id="aa-group">
+      <button type="button" id="aa-btn" class="btn ghost top-btn aa-trigger" aria-expanded="false" aria-label="Text size">Aa</button>
+      <div id="aa-menu" class="aa-menu" role="group" aria-label="Text size controls">
+        <button type="button" id="font-dec" class="btn ghost top-btn" title="Smaller text" aria-label="Decrease text size">A−</button>
+        <button type="button" id="font-inc" class="btn ghost top-btn" title="Larger text" aria-label="Increase text size">A+</button>
+      </div>
+    </div>
     <button type="button" id="demo-btn" class="btn ghost top-btn" title="Watch a 1-minute guided tour">▶ Quick tour</button>
     <button type="button" id="lang-btn" class="btn ghost top-btn" title="Switch language between English and Kannada" aria-label="Switch to Kannada">ಕನ್ನಡ</button>
   </div>

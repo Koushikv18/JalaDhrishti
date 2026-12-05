@@ -5,6 +5,7 @@ Usage: python tests/e2e.py
 import functools
 import http.server
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -194,14 +195,19 @@ with sync_playwright() as p:
     rev_txt = pg.inner_text("#panel")
     check("What am I looking at?" in rev_txt and "6,352" in rev_txt, "review: opens with What-am-I-looking-at box & observed counts")
 
-    # What if it rains? + Bug #5 dropdown sorted ward names without technical IDs
+    # What if it rains? + Part 1 unique stretch labels ordered upstream to downstream
     pg.click("#nav button[data-view='cascade']")
     pg.wait_for_selector("#c-block", timeout=10000)
     blk_opts = pg.evaluate("Array.from(document.querySelectorAll('#c-block option')).slice(1).map(o => o.textContent)")
-    check(len(blk_opts) == 17 and all("4135" not in o and "catchment" not in o for o in blk_opts),
-          "bug5: simulator dropdown shows friendly ward labels, zero numeric reach IDs")
-    check(any(o.startswith("Near ") for o in blk_opts) and blk_opts == sorted(blk_opts, key=str.lower),
-          "bug5: stretches without ward lists use 'Near <ward>' and options are sorted alphabetically")
+    check(len(blk_opts) == 17 and len(blk_opts) == len(set(blk_opts)),
+          f"part1: simulator #c-block has 17 unique labels ({len(set(blk_opts))}/17 unique)")
+    check(all(not re.search(r"\d{6,}", o) for o in blk_opts) and any(o.startswith("Near ") for o in blk_opts),
+          "part1: simulator options have zero 6+ digit IDs and label non-ward stretches 'Near <ward>'")
+    check("Listed from upstream to downstream" in pg.inner_text("#panel"),
+          "part1: labels list order as upstream to downstream")
+    fix_txts = pg.evaluate("Array.from(document.querySelectorAll('.fix-list .fix-top b')).map(b => b.textContent)")
+    check(any("side stream" in t or "main river" in t or "outlet" in t or "–" in t for t in fix_txts),
+          "part1: Top 10 fix list uses matching human stretch labels")
     sim_txt = pg.inner_text("#c-out")
     check("What am I looking at?" in pg.inner_text("#panel") and "Kengeri" in sim_txt and "(s)" not in sim_txt and "(es)" not in sim_txt,
           "rain: What-am-I-looking-at, plain summary, and clean pluralization")
@@ -276,9 +282,46 @@ with sync_playwright() as p:
     }""")
     check(in_view, "bug2 mobile 360x640: tapping chip scrolls Result card into view automatically")
 
-    # Mobile 390px overflow check
+    mpg.set_viewport_size({"width": 360, "height": 640})
+    nav_all_ok = True
+    for view_id in ["start", "journey", "cascade", "explorer", "review", "sources"]:
+        mpg.click(f"#nav button[data-view='{view_id}']")
+        mpg.wait_for_timeout(250)
+        nv = mpg.evaluate("""() => {
+          const n = document.getElementById('nav').getBoundingClientRect();
+          const a = document.querySelector('#nav button.active').getBoundingClientRect();
+          return { w: n.width, ok: a.left >= n.left - 1 && a.right <= n.right + 1 };
+        }""")
+        if nv["w"] < 300 or not nv["ok"]:
+            nav_all_ok = False
+    check(nav_all_ok, "part2 mobile 360px: full-width nav on row 2 and active tab fully visible on every tab")
+
+    # Mobile Aa popover menu
+    mpg.click("#aa-btn")
+    check(mpg.locator("#font-inc").is_visible() and mpg.evaluate("document.getElementById('font-inc').getBoundingClientRect().height >= 44"),
+          "part2 mobile 360px: Aa menu opens cleanly with >=44px text controls")
+    mpg.click("#aa-btn")
+
+    # Kannada mode across all 6 screens at 360px (no overflow, localized text)
+    mpg.click("#lang-btn")
+    kn_ok = True
+    for view_id in ["start", "journey", "cascade", "explorer", "review", "sources"]:
+        mpg.click(f"#nav button[data-view='{view_id}']")
+        mpg.wait_for_timeout(300)
+        ov = mpg.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
+        if ov:
+            kn_ok = False
+    check(kn_ok and "ಡೇಟಾಸೆಟ್" in mpg.inner_text("#panel"), "part3 mobile 360px: Kannada mode fits zero-overflow across all 6 tabs & Sources localized")
+
+    # Mobile 390px overflow + active tab check
     mpg.set_viewport_size({"width": 390, "height": 844})
-    check(not mpg.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth"), "mobile 390px: zero horizontal overflow")
+    nv390 = mpg.evaluate("""() => {
+      const n = document.getElementById('nav').getBoundingClientRect();
+      const a = document.querySelector('#nav button.active').getBoundingClientRect();
+      return { w: n.width, ok: a.left >= n.left - 1 && a.right <= n.right + 1 };
+    }""")
+    check(nv390["w"] >= 340 and nv390["ok"] and not mpg.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth"),
+          "part2 mobile 390px: zero overflow and active nav tab visible")
     b.close()
 
 print("\nconsole/page errors:", errors or "none")

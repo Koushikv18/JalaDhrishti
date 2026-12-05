@@ -129,6 +129,27 @@ export const I18N = {
     honestTitle: 'ಪ್ರಾಮಾಣಿಕ ಪರಿಶೀಲನೆ: ಈ ಅಂಕಗಳು 2025ರ ದೂರುಗಳಿಗೆ ಹೊಂದಿಕೆಯಾದವೇ?',
     honestBody: 'ಇಲ್ಲ. ಬೀದಿ ನೀರು ನಿಲ್ಲುವ ಅಪಾಯವನ್ನು ಬೇರ್ಪಡಿಸಿದ ನಂತರವೂ ನಮ್ಮ ಅಂಕಗಳು ನಾಗರಿಕ ದೂರುಗಳ ಸಂಖ್ಯೆಗೆ ಬಲವಾಗಿ ಹೊಂದಿಕೆಯಾಗಲಿಲ್ಲ (ಅಂಕಿಅಂಶಗಳು ಕೆಳಗಿನ "ಸಂಶೋಧಕರಿಗೆ" ವಿಭಾಗದಲ್ಲಿವೆ).',
     researchersSummary: 'ಸಂಶೋಧಕರಿಗೆ: ಅಂಕಿಅಂಶಗಳ ಪರಿಶೀಲನೆ ಮತ್ತು ಮಾಹಿತಿ ಕೊರತೆಗಳು',
+    creditsTitle: 'ಡೇಟಾಸೆಟ್ ಮತ್ತು ನಕ್ಷೆ ಮೂಲಗಳು',
+    provNames: { Observed: 'ದಾಖಲಿತ', Derived: 'ಲೆಕ್ಕಾಚಾರ', Estimated: 'ಅಂದಾಜು', Modelled: 'ಮಾದರಿ', Reference: 'ಉಲ್ಲೇಖ' },
+    layerNames: {
+      basin: 'ವೃಷಭಾವತಿ ಕಣಿವೆ ಗಡಿ',
+      watersheds: 'ಮೇಲ್ ಮತ್ತು ಕೆಳ ಜಲಾನಯನ ಪ್ರದೇಶ',
+      wards: 'ಬೆಂಗಳೂರು ವಾರ್ಡ್‌ಗಳು (2025 ದೂರುಗಳು)',
+      dem: 'ಭೂಪ್ರದೇಶ ನೆರಳು ಚಿತ್ರ (ದೃಶ್ಯಕ್ಕೆ ಮಾತ್ರ)',
+      rivers: 'ಮುಖ್ಯ ನದಿ ಪಾತ್ರ',
+      primary_drains: 'ಮುಖ್ಯ ರಾಜಕಾಲುವೆಗಳು',
+      secondary_drains: 'ಬೀದಿ ಕಾಲುವೆಗಳು',
+      typology: 'ಕಾಲುವೆ ಅಂಚಿನಲ್ಲಿ ಏನಿದೆ',
+      bottlenecks: 'ಕಾಲುವೆ ತಡೆಗಳು ಮತ್ತು ಹಿಂದಿನ ಪ್ರವಾಹ',
+      lakes_existing: 'ಇಂದಿಗೂ ಇರುವ ಕೆರೆಗಳು',
+      lakes_lost: 'ಕಳೆದುಹೋದ / ಮುಚ್ಚಿದ ಕೆರೆಗಳು',
+      wetlands: 'ತೇವಭೂಮಿಗಳು',
+      flood_prone: 'ಪ್ರವಾಹ ಪೀಡಿತ ತಾಣಗಳು',
+      vulnerable: 'ತಗ್ಗು / ಅಪಾಯದ ಸ್ಥಳಗಳು',
+      subbasins: 'ಬೆಂಗಳೂರು 5 ಕಣಿವೆ ಪ್ರದೇಶಗಳು',
+      gba_boundary: 'ಬೆಂಗಳೂರು ನಗರ ಗಡಿ',
+      slopes: 'ಇಳಿಜಾರು ವಲಯಗಳು',
+    },
     themes: ['ಕಣಿವೆ ಮತ್ತು ಭೂಪ್ರದೇಶ', 'ಕಾಲುವೆಗಳು', 'ಕೆರೆಗಳು ಮತ್ತು ತೇವಭೂಮಿ', 'ಪ್ರವಾಹ ತಾಣಗಳು', 'ಇತರ ಪದರಗಳು'],
     lenses: [
       { id: 'flood', label: 'ಪ್ರವಾಹ ಎಲ್ಲಿ ಬರುತ್ತದೆ?', layers: ['basin', 'flood_prone', 'vulnerable', 'primary_drains', 'rivers'], desc: 'ವೃಷಭಾವತಿ ಮುಖ್ಯ ಕಾಲುವೆಗಳ ಪಕ್ಕದ 40 ಪ್ರವಾಹ ತಾಣಗಳು ಮತ್ತು 89 ತಗ್ಗು ಸ್ಥಳಗಳನ್ನು ತೋರಿಸುತ್ತದೆ.' },
@@ -251,12 +272,47 @@ function applyFontSize(px) {
   try { localStorage.setItem(FONT_SIZE_KEY, String(clamped)); } catch { /* ignore */ }
 }
 
+function syncNavFades() {
+  const nav = document.getElementById('nav');
+  const wrap = document.getElementById('nav-wrap');
+  if (!nav || !wrap) return;
+  wrap.classList.toggle('can-left', nav.scrollLeft > 4);
+  wrap.classList.toggle('can-right', nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 4);
+}
+
+function centerActiveNav(instant = false) {
+  const act = document.querySelector('#nav button.active');
+  if (act) {
+    act.scrollIntoView({ behavior: (reduceMotion || instant) ? 'auto' : 'smooth', inline: 'center', block: 'nearest' });
+  }
+  syncNavFades();
+}
+
 function initFontControls() {
   let saved = 16;
   try { saved = Number(localStorage.getItem(FONT_SIZE_KEY) || 16); } catch { /* ignore */ }
   applyFontSize(saved);
   document.getElementById('font-dec').onclick = () => applyFontSize(state.fontSizePx - 2);
   document.getElementById('font-inc').onclick = () => applyFontSize(state.fontSizePx + 2);
+  const aaGroup = document.getElementById('aa-group');
+  const aaBtn = document.getElementById('aa-btn');
+  if (aaBtn && aaGroup) {
+    aaBtn.onclick = e => {
+      e.stopPropagation();
+      const open = aaGroup.classList.toggle('open');
+      aaBtn.setAttribute('aria-expanded', String(open));
+    };
+    document.addEventListener('click', e => {
+      if (!aaGroup.contains(e.target)) {
+        aaGroup.classList.remove('open');
+        aaBtn.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+  const nav = document.getElementById('nav');
+  nav?.addEventListener('scroll', syncNavFades, { passive: true });
+  addEventListener('resize', () => centerActiveNav(true));
+  setTimeout(() => centerActiveNav(true), 0);
 }
 
 function parseWardHash() {
@@ -322,6 +378,7 @@ async function setView(v, keepDemo = false) {
   panel.scrollTop = 0; // Always reset panel scroll to top on tab switch
   const T = I18N[state.lang];
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+  centerActiveNav();
 
   if (v === 'start') {
     await api.setScene(['basin', 'flood_prone', 'lakes_existing', 'lakes_lost', 'primary_drains'], { pitch: 0, bearing: 0 });
@@ -373,7 +430,7 @@ async function setView(v, keepDemo = false) {
 document.getElementById('nav').onclick = e => e.target.dataset.view && setView(e.target.dataset.view);
 addEventListener('keydown', e => { if (state.view === 'journey' && story?.keys && !/INPUT|TEXTAREA/.test(e.target.tagName)) story.keys(e); });
 
-function applyLang() {
+async function applyLang() {
   const dict = I18N[state.lang];
   document.documentElement.lang = state.lang === 'kn' ? 'kn' : 'en';
   document.querySelectorAll('#nav button').forEach(b => { if (dict[b.dataset.view]) b.textContent = dict[b.dataset.view]; });
@@ -388,7 +445,8 @@ function applyLang() {
   if (!demoTimer) document.getElementById('demo-btn').textContent = dict.demoBtn;
   buildLayerPanel();
   updateLegend();
-  setView(state.view, Boolean(demoTimer));
+  await setView(state.view, Boolean(demoTimer));
+  centerActiveNav(true);
 }
 document.getElementById('lang-btn').onclick = () => {
   state.lang = state.lang === 'en' ? 'kn' : 'en';
@@ -443,7 +501,33 @@ const SOURCE_CARDS = [
     use: 'Drain audit forms (form-1/2/3.csv), Jan–Jun 2025 BBMP complaint log (grievnace.csv), flood/lake KML maps, and visual terrain hillshade.', url: null },
 ];
 
+const SOURCE_CARDS_KN = [
+  { title: 'HydroSHEDS ನದಿ ಮತ್ತು ಜಲಾನಯನ ನಕ್ಷೆಗಳು', pub: 'WWF / HydroSHEDS', year: '2013–2019', prov: 'Derived',
+    use: 'ವೃಷಭಾವತಿ ಕಣಿವೆಯ ಗಡಿಗಳು, ನದಿ ಪಥಗಳು ಮತ್ತು ಕಾವೇರಿ ನದಿಯವರೆಗಿನ ಹರಿವಿನ ನಕ್ಷೆ.', url: 'https://www.hydrosheds.org' },
+  { title: 'Copernicus 30 ಮೀ ಎತ್ತರದ ನಕ್ಷೆ (DEM)', pub: 'European Space Agency', year: '2021–2024', prov: 'Derived',
+    use: 'ನದಿಯ ಪಯಣ ಮತ್ತು ಪ್ರದೇಶಗಳ ಇಳಿಜಾರು ಅಳೆಯಲು ಉಪಗ್ರಹ ಎತ್ತರ ದತ್ತಾಂಶ.', url: 'https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM' },
+  { title: 'ESA WorldCover 10 ಮೀ ಭೂಬಳಕೆ ನಕ್ಷೆ', pub: 'European Space Agency', year: '2021', prov: 'Derived',
+    use: 'ಕಟ್ಟಡಗಳು, ಮರಗಳು ಮತ್ತು ನೀರಿನ ಪ್ರದೇಶಗಳಿಂದ ಮಳೆನೀರು ಹರಿವನ್ನು ಅಂದಾಜಿಸಲು.', url: 'https://esa-worldcover.org' },
+  { title: 'WorldPop 2020 ಜನಸಂಖ್ಯಾ ಅಂದಾಜು', pub: 'WorldPop', year: '2020', prov: 'Modelled',
+    use: 'ಪ್ರತಿ ವಾರ್ಡ್ ಮತ್ತು ಜಲಾನಯನ ಪ್ರದೇಶದ ಅಂದಾಜು ಜನಸಂಖ್ಯೆ.', url: 'https://www.worldpop.org' },
+  { title: 'Open-Meteo ಹವಾಮಾನ ಮುನ್ಸೂಚನೆ', pub: 'Open-Meteo', year: 'ನೇರ', prov: 'Estimated',
+    use: 'ಬೆಂಗಳೂರಿನ ಮುಂದಿನ 7 ದಿನಗಳ ಮಳೆ ಮುನ್ಸೂಚನೆ.', url: 'https://open-meteo.com' },
+  { title: 'ಭಾರತೀಯ ಹವಾಮಾನ ಇಲಾಖೆ (IMD) ಮಳೆ ದಾಖಲೆಗಳು', pub: 'IMD / MoES', year: '1901–2025', prov: 'Observed',
+    use: '125 ವರ್ಷಗಳ ಬೆಂಗಳೂರಿನ ತಿಂಗಳ ಮತ್ತು ವಾರ್ಷಿಕ ಮಳೆ ದಾಖಲೆಗಳು.', url: 'https://mausam.imd.gov.in' },
+  { title: 'Mod Foundation · ನಗರ ಮಳೆನೀರು ನಕ್ಷೆಗಳು', pub: 'Mod Foundation / Oorvani / BSF', year: '2024–2025', prov: 'Reference',
+    use: 'ರಾಜಕಾಲುವೆಗಳು, ವಾರ್ಡ್ ಗಡಿಗಳು, ಇರುವ ಮತ್ತು ಮುಚ್ಚಿದ ಕೆರೆಗಳ ಸಮೀಕ್ಷೆ.', url: 'https://mod-foundation.github.io/' },
+  { title: 'OpenFreeMap ನಕ್ಷೆ ಸೇವೆ', pub: 'OpenFreeMap / OpenStreetMap', year: '2024–2025', prov: 'Reference',
+    use: 'ಬೆಂಗಳೂರಿನ ರಸ್ತೆಗಳು ಮತ್ತು ಸ್ಥಳಗಳ ಹಿನ್ನೆಲೆ ನಕ್ಷೆ.', url: 'https://openfreemap.org' },
+  { title: 'MapLibre GL JS', pub: 'MapLibre', year: 'v4.7.1', prov: 'Reference',
+    use: 'ನಕ್ಷೆ ಪ್ರದರ್ಶನ ತಂತ್ರಾಂಶ.', url: 'https://maplibre.org' },
+  { title: 'Chart.js', pub: 'Chart.js contributors', year: 'v4.4.1', prov: 'Reference',
+    use: 'ಮಳೆ ಮತ್ತು ದೂರುಗಳ ಗ್ರಾಫ್‌ಗಳು.', url: 'https://www.chartjs.org' },
+  { title: 'ತಂಡದ ಕ್ಷೇತ್ರ ಸಮೀಕ್ಷೆ ಮತ್ತು BBMP 2025 ದೂರುಗಳು', pub: 'ಯೋಜನಾ ತಂಡದಿಂದ ಒದಗಿಸಲಾಗಿದೆ', year: '2024–2025', prov: 'Observed',
+    use: 'ಕಾಲುವೆ ತಪಾಸಣಾ ಫಾರ್ಮ್‌ಗಳು, ಜನವರಿ–ಜೂನ್ 2025ರ ನಾಗರಿಕ ದೂರು ದಾಖಲೆಗಳು ಮತ್ತು ಪ್ರವಾಹ ತಾಣಗಳ ನಕ್ಷೆ.', url: null },
+];
+
 async function renderSources() {
+  const kn = state.lang === 'kn';
   const T = I18N[state.lang];
   const v = await loadJSON('validation.json');
   const rows = v ? (Array.isArray(v) ? v : (v.checks || [])) : null;
@@ -461,10 +545,12 @@ async function renderSources() {
     lost_frac: 'Lost lake area fraction',
     typ_km_km2: 'Drain typology km / km²',
   };
-  const cardsHtml = SOURCE_CARDS.map(c => `<div class="source-card">
+  const cardSet = kn ? SOURCE_CARDS_KN : SOURCE_CARDS;
+  const provText = p => (kn ? (T.provNames?.[p] || p) : p);
+  const cardsHtml = cardSet.map(c => `<div class="source-card">
     <div class="src-top">
       <b>${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.title)} ↗</a>` : esc(c.title)}</b>
-      <span class="badge ${c.prov}">${esc(c.prov)}</span>
+      <span class="badge ${c.prov}">${esc(provText(c.prov))}</span>
     </div>
     <div class="muted">${esc(c.pub)} · ${esc(c.year)}</div>
     <p style="margin:4px 0 0">${esc(c.use)}</p>
@@ -483,26 +569,28 @@ async function renderSources() {
     <details><summary>${T.researchersSummary}</summary><div>
       ${gv && loc && rte ? `<p><b>Validation diagnosis:</b> ${esc(gv.diagnosis)}</p>
         <p class="muted">${esc(gv.method)}</p>
-        <table><thead><tr><th>BBMP water/drain complaints</th><th>Local waterlogging risk</th><th>Routed conveyance index</th></tr></thead><tbody>
+        <div class="tbl-wrap"><table><thead><tr><th>BBMP water/drain complaints</th><th>Local waterlogging risk</th><th>Routed conveyance index</th></tr></thead><tbody>
           ${valRow('Jan–Jun 2025 · Raw counts', loc.all_jan_jun?.raw_counts, rte.all_jan_jun?.raw_counts)}
           ${valRow('Jan–Jun 2025 · Per km²', loc.all_jan_jun?.per_ward_area_km2, rte.all_jan_jun?.per_ward_area_km2)}
           ${valRow('Jan–Jun 2025 · Per 10k pop', loc.all_jan_jun?.per_10k_population, rte.all_jan_jun?.per_10k_population)}
           ${valRow('May–Jun onset · Raw counts', loc.monsoon_may_jun?.raw_counts, rte.monsoon_may_jun?.raw_counts)}
           ${valRow('May–Jun onset · Per km²', loc.monsoon_may_jun?.per_ward_area_km2, rte.monsoon_may_jun?.per_ward_area_km2)}
           ${valRow('May–Jun onset · Per 10k pop', loc.monsoon_may_jun?.per_10k_population, rte.monsoon_may_jun?.per_10k_population)}
-        </tbody></table>
-        ${drv ? `<details style="margin-top:8px"><summary>Single physical drivers vs complaints / km² (n = 38)</summary><div><table><thead><tr><th>Local driver</th><th>Jan–Jun 2025</th><th>May–Jun onset</th></tr></thead><tbody>
+        </tbody></table></div>
+        ${drv ? `<details style="margin-top:8px"><summary>Single physical drivers vs complaints / km² (n = 38)</summary><div class="tbl-wrap"><table><thead><tr><th>Local driver</th><th>Jan–Jun 2025</th><th>May–Jun onset</th></tr></thead><tbody>
           ${Object.entries(drv).map(([k, val]) => `<tr><td>${esc(drvLabels[k] || k)}</td><td>${esc(fmtSp(val.vs_all_per_km2))}</td><td>${esc(fmtSp(val.vs_mayjun_per_km2))}</td></tr>`).join('')}
         </tbody></table></div></details>` : ''}
         <p class="muted" style="margin-top:8px"><b>Did the local index validate?</b> No — all correlations stay near zero (p &gt; 0.05). ${esc(gv.limits)}</p>` : '<span class="muted">Validation data not loaded yet.</span>'}
       <hr style="border:0;border-top:1px solid var(--line);margin:10px 0">
       <p class="muted"><b>Elevation note:</b> Visual terrain hillshade (<code>mod-foundation_DEM.tif</code>) is Reference / visual only. Elevation and slope use Copernicus GLO-30 (30 m).</p>
-      ${rows ? `<table><tbody>${rows.map(r => `<tr><td><b>${esc(r.check ?? '')}</b></td><td>${esc(r.result ?? '')}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${rows ? `<div class="tbl-wrap"><table><tbody>${rows.map(r => `<tr><td><b>${esc(r.check ?? '')}</b></td><td>${esc(r.result ?? '')}</td></tr>`).join('')}</tbody></table></div>` : ''}
       <p class="muted" style="margin-top:8px"><b>What is needed for exact flood depth forecasts:</b> Sub-hourly rain gauges across neighbourhoods, river water-level sensors, surveyed drain cross-sections, and mapped flood-water heights.</p>
     </div></details>
-    <h3>Dataset &amp; Map Credits</h3>
+    <h3>${esc(T.creditsTitle || 'Dataset & Map Credits')}</h3>
     ${cardsHtml}`;
 }
+
+const layerLabel = L => (state.lang === 'kn' ? (I18N.kn.layerNames?.[L.id] || L.name) : L.name);
 
 // ---- map options (layer panel with on-demand loading) --------------------------------------
 function buildLayerPanel() {
@@ -510,9 +598,10 @@ function buildLayerPanel() {
   const box = document.getElementById('layer-panel');
   const layerListHtml = THEMES.map((t, ti) => `<div class="theme">${esc(T.themes[ti] || t)}</div>` + LAYERS.filter(L => L.theme === t).map(L => {
     const isVis = loaded.has(L.id) && map.getLayoutProperty(L.id, 'visibility') === 'visible';
-    return `<div class="lrow" data-id="${L.id}"><input type="checkbox" ${isVis ? 'checked' : ''} aria-label="${esc(L.name)}">
-      <span>${esc(L.name)}</span>
-      <input type="range" min="0" max="1" step="0.05" value="${L.opacity ?? 1}" aria-label="Opacity for ${esc(L.name)}"></div>`;
+    const lbl = layerLabel(L);
+    return `<div class="lrow" data-id="${L.id}"><input type="checkbox" ${isVis ? 'checked' : ''} aria-label="${esc(lbl)}">
+      <span>${esc(lbl)}</span>
+      <input type="range" min="0" max="1" step="0.05" value="${L.opacity ?? 1}" aria-label="${esc(lbl)}"></div>`;
   }).join('')).join('');
   box.innerHTML = `<label class="lrow"><input type="radio" name="base" value="map" checked> ${esc(T.mapRadio)}</label>
     <label class="lrow"><input type="radio" name="base" value="sat"> ${esc(T.satRadio)}</label>
@@ -664,7 +753,7 @@ function wireInteractions() {
     if (state.view === 'explorer' && L.id === 'rivers') return traceReach(hit);
     if (state.view === 'explorer' && L.id === 'watersheds') return selectWatershed(hit, includeUp);
     clearTrace();
-    box.innerHTML = featureCard(L, hit.properties, ctx, state.lang);
+    box.innerHTML = featureCard({ ...L, name: layerLabel(L) }, hit.properties, ctx, state.lang);
     box.querySelector('#feat-ward-png')?.addEventListener('click', () => downloadWardCard({
       ward: hit.properties.name,
       water_drain: hit.properties.water_complaints,
@@ -696,7 +785,7 @@ search.oninput = () => {
   const hits = scored.slice(0, 12);
   res.hidden = false;
   res.innerHTML = hits.length
-    ? hits.map((h, i) => `<li data-i="${i}" role="option" tabindex="0">${esc(stripWardNum(h.n) || h.n)} <small>${esc(h.L.name)}</small></li>`).join('')
+    ? hits.map((h, i) => `<li data-i="${i}" role="option" tabindex="0">${esc(stripWardNum(h.n) || h.n)} <small>${esc(layerLabel(h.L))}</small></li>`).join('')
     : `<li role="option"><small>${esc(T.searchEmpty)}</small></li>`;
   const pick = i => {
     const h = hits[i];

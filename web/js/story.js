@@ -223,6 +223,7 @@ export async function renderStory(el, api) {
 
   function draw() {
     stopStory();
+    const kn = api.state.lang === 'kn';
     const T = COPY[api.state.lang] || COPY.en;
     const chList = T.chapters;
     const c = chList[i];
@@ -234,7 +235,7 @@ export async function renderStory(el, api) {
       <h2>${esc(c.title)}</h2>
       <p>${esc(c.text)}</p>
       <div class="why-box"><b>${esc(T.whyTitle)}</b> ${esc(c.why)}</div>
-      ${missing.length === baseSpec.layers.length ? `<div class="notice">Map data not built yet.</div>` : ''}
+      ${missing.length === baseSpec.layers.length ? `<div class="notice">${kn ? 'ನಕ್ಷೆ ಮಾಹಿತಿ ಇನ್ನೂ ಲೋಡ್ ಆಗಿಲ್ಲ.' : 'Map data not built yet.'}</div>` : ''}
       <div id="ch-body"></div>
       <div class="navrow">
         <button type="button" id="prev" ${i === 0 ? 'disabled' : ''}>${esc(T.back)}</button>
@@ -246,34 +247,34 @@ export async function renderStory(el, api) {
     el.querySelector('#next').onclick = () => go(i + 1);
     api.setScene(baseSpec.layers, baseSpec.camera);
 
-    if (i === 0) rainChapter(el.querySelector('#ch-body'), rain, T);
-    if (i === 1) dividesChapter(el.querySelector('#ch-body'), api, T);
-    if (i === 2) drainsChapter(el.querySelector('#ch-body'), api, T);
-    if (i === 3) journeyChapter(el.querySelector('#ch-body'), api, S, T);
-    if (i === 4) floodChapter(el.querySelector('#ch-body'), T);
-    if (i === 5) grievanceChapter(el.querySelector('#ch-body'), gr, api, T);
+    if (i === 0) rainChapter(el.querySelector('#ch-body'), rain, T, kn);
+    if (i === 1) dividesChapter(el.querySelector('#ch-body'), api, T, kn);
+    if (i === 2) drainsChapter(el.querySelector('#ch-body'), api, T, kn);
+    if (i === 3) journeyChapter(el.querySelector('#ch-body'), api, S, T, kn);
+    if (i === 4) floodChapter(el.querySelector('#ch-body'), T, kn);
+    if (i === 5) grievanceChapter(el.querySelector('#ch-body'), gr, api, T, kn);
   }
 
   api.keys = e => { if (e.key === 'ArrowRight') go(i + 1); if (e.key === 'ArrowLeft') go(i - 1); };
   draw();
 }
 
-function rainChapter(box, d, T) {
-  if (!d) { box.innerHTML = '<div class="notice">Rainfall summary not built yet.</div>'; return; }
+function rainChapter(box, d, T, kn = false) {
+  if (!d) { box.innerHTML = `<div class="notice">${kn ? 'ಮಳೆ ಮಾಹಿತಿ ಇನ್ನೂ ಸಿದ್ಧವಾಗಿಲ್ಲ.' : 'Rainfall summary not built yet.'}</div>`; return; }
   const vals = d.basin_mean_mm.filter(v => v != null);
   const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
   const wet = d.wettest_year, dry = d.driest_year;
   const latestYr = d.years.at(-1);
 
   box.innerHTML = `<div class="kpis">
-      <div class="kpi"><b>${fmt(d.lpa_mm)} mm</b><span>${esc(T.yrAvg)}</span></div>
+      <div class="kpi"><b>${fmt(d.lpa_mm)} ${kn ? 'ಮಿಮೀ' : 'mm'}</b><span>${esc(T.yrAvg)}</span></div>
       <div class="kpi"><b>${fmt(wet.mm / dry.mm, 1)}×</b><span>${esc(T.wetVsDry(wet.year, dry.year))}</span></div>
     </div>
     <div class="ch-card">
       <div class="ch-card-head"><b>${esc(T.annRain)}</b><span class="badge Observed">${esc(T.obs)}</span></div>
       <div class="chartbox" style="height:160px;margin:4px 0"><canvas id="c-yr"></canvas></div>
       <div class="yr-pill" id="yr-label"></div>
-      <input id="yr" type="range" min="${d.years[0]}" max="${latestYr}" value="${latestYr}" style="width:100%;accent-color:var(--amber)" aria-label="Pick year from 1901 to ${latestYr}">
+      <input id="yr" type="range" min="${d.years[0]}" max="${latestYr}" value="${latestYr}" style="width:100%;accent-color:var(--amber)" aria-label="${kn ? `ವರ್ಷ ಆಯ್ಕೆ (${d.years[0]}–${latestYr})` : `Pick year from 1901 to ${latestYr}`}">
     </div>
     <div class="ch-card">
       <div class="ch-card-head"><b>${esc(T.moRain)} <span id="yr-mo-title">${latestYr}</span></b><span class="muted" style="font-size:12px">${esc(T.vsNorm)}</span></div>
@@ -282,15 +283,15 @@ function rainChapter(box, d, T) {
     </div>`;
 
   const canvas = box.querySelector('#c-yr');
-  const chart = barChart(canvas, d.years, d.basin_mean_mm, { label: 'mm', highlight: latestYr });
+  const chart = barChart(canvas, d.years, d.basin_mean_mm, { label: kn ? 'ಮಿಮೀ' : 'mm', unit: kn ? 'ಮಿಮೀ' : 'mm', highlight: latestYr });
   const moLabels = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
   const moChart = track(new Chart(box.querySelector('#c-yr-mo'), {
     type: 'bar',
     data: {
       labels: moLabels,
       datasets: [
-        { type: 'bar', label: 'Selected year (mm)', data: new Array(12).fill(0), backgroundColor: '#1c5d8c' },
-        { type: 'line', label: '30-yr normal (mm)', data: d.monthly_normal_mm || [], borderColor: '#2b1e12', borderDash: [4, 3], pointRadius: 2, tension: 0.25 },
+        { type: 'bar', label: kn ? 'ಆಯ್ಕೆ ಮಾಡಿದ ವರ್ಷ (ಮಿಮೀ)' : 'Selected year (mm)', data: new Array(12).fill(0), backgroundColor: '#1c5d8c' },
+        { type: 'line', label: kn ? '30-ವರ್ಷ ಸಾಮಾನ್ಯ (ಮಿಮೀ)' : '30-yr normal (mm)', data: d.monthly_normal_mm || [], borderColor: '#2b1e12', borderDash: [4, 3], pointRadius: 2, tension: 0.25 },
       ],
     },
     options: {
@@ -304,13 +305,15 @@ function rainChapter(box, d, T) {
   const slider = box.querySelector('#yr');
   const moTitle = box.querySelector('#yr-mo-title');
   const moNote = box.querySelector('#yr-mo-note');
-  const fullNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const fullNames = kn ? ['ಜನವರಿ', 'ಫೆಬ್ರವರಿ', 'ಮಾರ್ಚ್', 'ಏಪ್ರಿಲ್', 'ಮೇ', 'ಜೂನ್', 'ಜುಲೈ', 'ಆಗಸ್ಟ್', 'ಸೆಪ್ಟೆಂಬರ್', 'ಅಕ್ಟೋಬರ್', 'ನವೆಂಬರ್', 'ಡಿಸೆಂಬರ್'] : ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   const show = y => {
     const idx = d.years.indexOf(y);
     const v = d.basin_mean_mm[idx];
-    const enso = [d.el_nino?.[idx] === 'Y' ? 'El Niño' : null, d.la_nina?.[idx] === 'Y' ? 'La Niña' : null].filter(Boolean).join(' / ');
-    label.textContent = `${y}: ${fmt(v, 1)} mm (${v >= mean ? '+' : ''}${fmt(v - mean)} vs 125-yr avg)${enso ? ` · ${enso}` : ''}`;
+    const enso = [d.el_nino?.[idx] === 'Y' ? (kn ? 'ಎಲ್ ನಿನೊ' : 'El Niño') : null, d.la_nina?.[idx] === 'Y' ? (kn ? 'ಲಾ ನಿನಾ' : 'La Niña') : null].filter(Boolean).join(' / ');
+    label.textContent = kn
+      ? `${y}: ${fmt(v, 1)} ಮಿಮೀ (125-ವರ್ಷ ಸರಾಸರಿಗಿಂತ ${v >= mean ? '+' : ''}${fmt(v - mean)})${enso ? ` · ${enso}` : ''}`
+      : `${y}: ${fmt(v, 1)} mm (${v >= mean ? '+' : ''}${fmt(v - mean)} vs 125-yr avg)${enso ? ` · ${enso}` : ''}`;
     chart.data.datasets[0].backgroundColor = d.years.map(x => (x === y ? '#9e5a00' : '#1c5d8c'));
     chart.update('none');
 
@@ -333,7 +336,7 @@ function rainChapter(box, d, T) {
   show(latestYr);
 }
 
-async function dividesChapter(box, api, T) {
+async function dividesChapter(box, api, T, kn = false) {
   const [subs, divides] = await Promise.all([loadJSON('subbasins.geojson'), loadJSON('valley_divides.geojson')]);
   const map = api.map;
   if (divides?.features?.length) {
@@ -361,13 +364,9 @@ async function dividesChapter(box, api, T) {
         paint: { 'text-color': '#2b1e12', 'text-halo-color': '#fffaf0', 'text-halo-width': 1.6 } },
     ]);
   }
-  const valleys = [
-    ['Vrishabhavati', '#c47f17'],
-    ['Hebbal Nagawara', '#2b6f9e'],
-    ['Koramangala Challaghatta', '#3a7d44'],
-    ['Arkavathi', '#7a4fa0'],
-    ['Suvarnamukhi', '#b3402f'],
-  ];
+  const valleys = kn
+    ? [['ವೃಷಭಾವತಿ', '#c47f17'], ['ಹೆಬ್ಬಾಳ ನಾಗವಾರ', '#2b6f9e'], ['ಕೋರಮಂಗಲ ಚಲ್ಲಘಟ್ಟ', '#3a7d44'], ['ಅರ್ಕಾವತಿ', '#7a4fa0'], ['ಸುವರ್ಣಮುಖಿ', '#b3402f']]
+    : [['Vrishabhavati', '#c47f17'], ['Hebbal Nagawara', '#2b6f9e'], ['Koramangala Challaghatta', '#3a7d44'], ['Arkavathi', '#7a4fa0'], ['Suvarnamukhi', '#b3402f']];
   box.innerHTML = `<div class="legend-box">
     <b>${esc(T.valleysTitle)}</b>
     <div class="legend-grid">
@@ -493,9 +492,9 @@ function at(km, d) {
   return [lo, t];
 }
 
-async function journeyChapter(box, api, S, T) {
+async function journeyChapter(box, api, S, T, kn = false) {
   const j = S?.journey;
-  if (!j?.path?.length) { box.innerHTML = '<div class="notice">River journey data is not built yet.</div>'; return; }
+  if (!j?.path?.length) { box.innerHTML = `<div class="notice">${kn ? 'ನದಿ ಪಯಣದ ಮಾಹಿತಿ ಇನ್ನೂ ಸಿದ್ಧವಾಗಿಲ್ಲ.' : 'River journey data is not built yet.'}</div>`; return; }
   const map = api.map, stops = j.stops, total = j.length_km;
   const rivers = await loadJSON('rivers.geojson');
 
@@ -585,8 +584,8 @@ async function journeyChapter(box, api, S, T) {
       { label: 'Water drop', data: [prof[0]], borderColor: '#2b9ae0', backgroundColor: '#2b9ae0', pointRadius: 7, showLine: false },
     ] },
     options: { responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
-      plugins: { legend: { display: false }, tooltip: { callbacks: { label: x => `${fmt(x.raw.y)} m high at ${fmt(x.raw.x, 1)} km` } } },
-      scales: { x: { type: 'linear', min: 0, max: total, title: { display: true, text: 'Distance along river (km)' } }, y: { title: { display: true, text: 'Height above sea (m)' } } } },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: x => `${fmt(x.raw.y)} ${kn ? 'ಮೀ ಎತ್ತರ' : 'm high'} (${fmt(x.raw.x, 1)} ${kn ? 'ಕಿಮೀ' : 'km'})` } } },
+      scales: { x: { type: 'linear', min: 0, max: total, title: { display: true, text: kn ? 'ನದಿ ಉದ್ದ (ಕಿಮೀ)' : 'Distance along river (km)' } }, y: { title: { display: true, text: kn ? 'ಎತ್ತರ (ಮೀ)' : 'Height above sea (m)' } } } },
   }));
   const elevAt = d => { const k = prof.findIndex(p => p.x >= d); if (k <= 0) return prof[0].y; return lerp(prof[k - 1].y, prof[k].y, (d - prof[k - 1].x) / ((prof[k].x - prof[k - 1].x) || 1)); };
 
@@ -673,12 +672,22 @@ const PLAIN_TYP = {
   t11: 'Farm land beside drain',
   t12: 'Empty plot beside drain',
 };
+const PLAIN_TYP_KN = {
+  t5: 'ಕಾಲುವೆಗೆ ತಾಗಿದ ಕಟ್ಟಡಗಳು',
+  t8: 'ಖಾಸಗಿ ಆವರಣದೊಳಗೆ ಕಾಲುವೆ',
+  t1: 'ರಸ್ತೆ ಮತ್ತು ಪಾದಚಾರಿ ಮಾರ್ಗ',
+  t3: 'ಹೆದ್ದಾರಿ ಪಕ್ಕದ ಕಾಲುವೆ',
+  t6: 'ಕೆರೆ ದಂಡೆ ಮಾರ್ಗ',
+  t10: 'ಉದ್ಯಾನ / ತೆರೆದ ಮೈದಾನ',
+  t11: 'ಕೃಷಿ ಭೂಮಿ ಪಕ್ಕದ ಕಾಲುವೆ',
+  t12: 'ಖಾಲಿ ನಿವೇಶನ ಪಕ್ಕದ ಕಾಲುವೆ',
+};
 
-async function floodChapter(box, T) {
+async function floodChapter(box, T, kn = false) {
   const [fl, vl, tp] = await Promise.all([loadJSON('flood_prone.geojson'), loadJSON('vulnerable.geojson'), loadJSON('typology.geojson')]);
   const counts = {};
   for (const f of tp?.features ?? []) {
-    const k = PLAIN_TYP[f.properties.code] || f.properties.typology || 'Other';
+    const k = (kn ? PLAIN_TYP_KN[f.properties.code] : PLAIN_TYP[f.properties.code]) || f.properties.typology || (kn ? 'ಇತರೆ' : 'Other');
     counts[k] = (counts[k] || 0) + 1;
   }
   const topTyp = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 6);
@@ -689,7 +698,7 @@ async function floodChapter(box, T) {
     </div>
     <div class="ch-card">
       <b>${esc(T.besideDrains(fmt(tp?.features?.length)))}</b>
-      <table style="margin-top:6px"><tbody>${topTyp.map(([k, v]) => `<tr><td>${esc(k)}</td><td><b>${fmt(v)}</b></td></tr>`).join('')}</tbody></table>
+      <div class="tbl-wrap"><table style="margin-top:6px"><tbody>${topTyp.map(([k, v]) => `<tr><td>${esc(k)}</td><td><b>${fmt(v)}</b></td></tr>`).join('')}</tbody></table></div>
     </div>`;
 }
 
@@ -697,8 +706,8 @@ function normWard(s) {
   return String(s || '').toLowerCase().replace(/^\d+\s*-\s*/, '').replace(/\bward\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-async function grievanceChapter(box, gr, api, T) {
-  if (!gr) { box.innerHTML = '<div class="notice">Complaints summary not built yet.</div>'; return; }
+async function grievanceChapter(box, gr, api, T, kn = false) {
+  if (!gr) { box.innerHTML = `<div class="notice">${kn ? 'ದೂರುಗಳ ಮಾಹಿತಿ ಇನ್ನೂ ಸಿದ್ಧವಾಗಿಲ್ಲ.' : 'Complaints summary not built yet.'}</div>`; return; }
   const map = api.map;
   const wardsFC = await loadJSON('wards.geojson');
   const matchedMap = new Map((gr.vrish_wards || []).map(w => [normWard(w.ward), w]));
@@ -723,9 +732,9 @@ async function grievanceChapter(box, gr, api, T) {
     const p = hits[0].properties;
     const m = matchedMap.get(normWard(p.name));
     const rate = p.area_km2 ? (p.water_complaints || 0) / p.area_km2 : null;
-    popup.setLngLat(e.lngLat).setHTML(`<b>${esc(p.name)}</b>${m ? ' <span class="badge Observed">Along main drain</span>' : ''}<br>
-      <small>Water/drain complaints: <b>${fmt(m?.water_drain ?? p.water_complaints)}</b> (${rate != null ? `${fmt(rate, 1)}/km²` : '–'})<br>
-      All complaints: ${fmt(m?.total ?? p.total_complaints)}${m?.closed_pct != null ? ` · Resolved: ${fmt(m.closed_pct, 1)}%` : ''}</small>`).addTo(map);
+    popup.setLngLat(e.lngLat).setHTML(`<b>${esc(p.name)}</b>${m ? ` <span class="badge Observed">${kn ? 'ಮುಖ್ಯ ಕಾಲುವೆ ಪಕ್ಕ' : 'Along main drain'}</span>` : ''}<br>
+      <small>${kn ? 'ನೀರು/ಕಾಲುವೆ ದೂರುಗಳು:' : 'Water/drain complaints:'} <b>${fmt(m?.water_drain ?? p.water_complaints)}</b> (${rate != null ? `${fmt(rate, 1)}/km²` : '–'})<br>
+      ${kn ? 'ಒಟ್ಟು ದೂರುಗಳು:' : 'All complaints:'} ${fmt(m?.total ?? p.total_complaints)}${m?.closed_pct != null ? ` · ${kn ? 'ಪರಿಹಾರ:' : 'Resolved:'} ${fmt(m.closed_pct, 1)}%` : ''}</small>`).addTo(map);
   };
   map.on('mousemove', onMove);
   map.on('click', onClick);

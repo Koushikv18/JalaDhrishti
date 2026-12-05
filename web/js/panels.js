@@ -432,7 +432,10 @@ export function renderStart(el, { loaded, map, lang = 'en', onNavigate, panelEl,
       sList.innerHTML = `<li style="cursor:default"><small>${esc(T.searchEmpty)}</small></li>`;
       return;
     }
-    sList.innerHTML = hits.map((h, idx) => `<li data-idx="${idx}" role="option" tabindex="0"><span>${esc(stripWardNum(h.name) || h.name)}</span><small>${h.lid === 'wards' ? 'Ward' : h.lid.replace(/_/g, ' ')}</small></li>`).join('');
+    const kindLbl = lid => (lang === 'kn'
+      ? { wards: 'ವಾರ್ಡ್', lakes_existing: 'ಕೆರೆ', lakes_lost: 'ಮುಚ್ಚಿದ ಕೆರೆ', flood_prone: 'ಪ್ರವಾಹ ತಾಣ', primary_drains: 'ಮುಖ್ಯ ಕಾಲುವೆ', subbasins: 'ಜಲಾನಯನ ಪ್ರದೇಶ' }[lid] || ''
+      : { wards: 'Ward', lakes_existing: 'Lake', lakes_lost: 'Lost lake', flood_prone: 'Flood spot', primary_drains: 'Main drain', subbasins: 'Drainage area' }[lid] || '');
+    sList.innerHTML = hits.map((h, idx) => `<li data-idx="${idx}" role="option" tabindex="0"><span>${esc(stripWardNum(h.name) || h.name)}</span><small>${esc(kindLbl(h.lid))}</small></li>`).join('');
     const pickIdx = idx => {
       const h = hits[idx];
       if (!h) return;
@@ -459,17 +462,38 @@ export function renderStart(el, { loaded, map, lang = 'en', onNavigate, panelEl,
   return { showResultFor };
 }
 
+const SUBCAT_KN = {
+  'Road side drains': 'ರಸ್ತೆ ಪಕ್ಕದ ಕಾಲುವೆಗಳು',
+  'water stagnation': 'ನೀರು ನಿಲ್ಲುವಿಕೆ',
+  'Maintenance of SWD': 'ಮಳೆನೀರು ಕಾಲುವೆ ನಿರ್ವಹಣೆ',
+  'Sewerage water left in SWD': 'ಕಾಲುವೆಗೆ ಒಳಚರಂಡಿ ನೀರು ಹರಿವು',
+  'Water related issue': 'ನೀರು ಸಂಬಂಧಿತ ಸಮಸ್ಯೆ',
+  'water leakage on road': 'ರಸ್ತೆಯಲ್ಲಿ ನೀರು ಸೋರಿಕೆ',
+  'Garbage thrown in storm water drain': 'ಕಾಲುವೆಯಲ್ಲಿ ಕಸ ಎಸೆಯುವುದು',
+  'Lake not maintained properly': 'ಕೆರೆ ಸರಿಯಾಗಿ ನಿರ್ವಹಿಸದಿರುವುದು',
+  'Sewage inflow to lake': 'ಕೆರೆಗೆ ಕೊಳಚೆ ನೀರು ಹರಿವು',
+  'Dumping of garbage into lake': 'ಕೆರೆಯಲ್ಲಿ ಕಸ ಸುರಿಯುವುದು',
+  'Lake being encroached': 'ಕೆರೆ ಒತ್ತುವರಿ',
+  'Lake fencing damaged': 'ಕೆರೆ ಬೇಲಿ ಹಾನಿ',
+};
+const CAT_KN = {
+  'Road Maintenance(Engg)': 'ರಸ್ತೆ ನಿರ್ವಹಣೆ',
+  'Storm  Water Drain(SWD)': 'ಮಳೆನೀರು ಕಾಲುವೆ',
+  'Water Crisis': 'ನೀರಿನ ಸಮಸ್ಯೆ',
+  'Lakes': 'ಕೆರೆಗಳು',
+};
+
 export async function renderReview(el, lang = 'en') {
+  const kn = lang === 'kn';
   const [rain, gr, wardsFC] = await Promise.all([
     loadJSON('rain_summary.json'),
     loadJSON('grievances_summary.json'),
     loadJSON('wards.geojson'),
   ]);
   if (!rain && !gr) {
-    el.innerHTML = '<div class="notice">Rain and complaints files could not load. Check your connection and try again.</div>';
+    el.innerHTML = `<div class="notice">${kn ? 'ಮಳೆ ಮತ್ತು ದೂರುಗಳ ಮಾಹಿತಿ ಲೋಡ್ ಆಗಲಿಲ್ಲ. ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.' : 'Rain and complaints files could not load. Check your connection and try again.'}</div>`;
     return;
   }
-  const kn = lang === 'kn';
   const rows = rain?.rows || [];
   const elNino = rows.filter(r => r.el_nino === 'Y' && r.total != null);
   const laNina = rows.filter(r => r.la_nina === 'Y' && r.total != null);
@@ -490,12 +514,12 @@ export async function renderReview(el, lang = 'en') {
         : '125 years of Bengaluru rainfall shown next to city civic complaints from Jan–Jun 2025. <b>Key finding:</b> May 2025 brought the sharpest spike in water &amp; drain complaints (2,113 across the city), mostly about street-side drains and standing water.'}</p>
     </div>
     ${rain ? `<h3>${kn ? 'ಎಲ್ ನಿನೊ / ಲಾ ನಿನಾ ವರ್ಷಗಳ ಮಳೆ' : 'Does El Niño or La Niña change total yearly rain?'} <span class="badge Observed">${kn ? 'ದಾಖಲಿತ' : 'Measured'}</span></h3>
-      <p class="muted">${kn ? 'ವಾರ್ಷಿಕ ಸರಾಸರಿ ಮಳೆ ಮೂರು ಹವಾಮಾನ ಹಂತಗಳಲ್ಲಿಯೂ ಬಹುತೇಕ ಒಂದೇ ರೀತಿ ಇದೆ (ಸುಮಾರು 980–1,030 ಮಿಮೀ).' : 'Across 1901–2025, total yearly rainfall averages stay close in El Niño, La Niña, and neutral years — sudden heavy days cause street flooding more than the yearly total.'}</p>
+      <p class="muted">${kn ? 'ವಾರ್ಷಿಕ ಸರಾಸರಿ ಮಳೆ ಮೂರು ಹವಾಮಾನ ಹಂತಗಳಲ್ಲಿಯೂ ಬಹುತೇಕ ಒಂದೇ ರೀತಿ ಇದೆ (ಸುಮಾರು 948–1,000 ಮಿಮೀ).' : 'Across 1901–2025, total yearly rainfall averages stay close in El Niño, La Niña, and neutral years — sudden heavy days cause street flooding more than the yearly total.'}</p>
       <div class="kpis">
-        <div class="kpi"><b>${fmt(avg(elNino))} mm</b><span>El Niño avg (${elNino.length} yrs)</span></div>
-        <div class="kpi"><b>${fmt(avg(laNina))} mm</b><span>La Niña avg (${laNina.length} yrs)</span></div>
-        <div class="kpi"><b>${fmt(avg(neutral))} mm</b><span>Neutral avg (${neutral.length} yrs)</span></div>
-        <div class="kpi"><b>${fmt(rain.lpa_mm)} mm</b><span>30-year average</span></div>
+        <div class="kpi"><b>${fmt(avg(elNino))} ${kn ? 'ಮಿಮೀ' : 'mm'}</b><span>${kn ? `ಎಲ್ ನಿನೊ ಸರಾಸರಿ (${elNino.length} ವರ್ಷ)` : `El Niño avg (${elNino.length} yrs)`}</span></div>
+        <div class="kpi"><b>${fmt(avg(laNina))} ${kn ? 'ಮಿಮೀ' : 'mm'}</b><span>${kn ? `ಲಾ ನಿನಾ ಸರಾಸರಿ (${laNina.length} ವರ್ಷ)` : `La Niña avg (${laNina.length} yrs)`}</span></div>
+        <div class="kpi"><b>${fmt(avg(neutral))} ${kn ? 'ಮಿಮೀ' : 'mm'}</b><span>${kn ? `ಸಾಮಾನ್ಯ ಸರಾಸರಿ (${neutral.length} ವರ್ಷ)` : `Neutral avg (${neutral.length} yrs)`}</span></div>
+        <div class="kpi"><b>${fmt(rain.lpa_mm)} ${kn ? 'ಮಿಮೀ' : 'mm'}</b><span>${kn ? '30-ವರ್ಷದ ಸರಾಸರಿ' : '30-year average'}</span></div>
       </div>
       <div class="chartbox"><canvas id="c-enso"></canvas></div>` : ''}
     ${gr ? `<h3>${kn ? 'ತಿಂಗಳ ಮಳೆ ಮತ್ತು 2025ರ ನೀರಿನ ದೂರುಗಳು' : 'Monthly rain vs 2025 water &amp; drain complaints'} <span class="badge Derived">${kn ? 'ಹೋಲಿಕೆ' : 'Comparison'}</span></h3>
@@ -504,12 +528,16 @@ export async function renderReview(el, lang = 'en') {
         : `Out of ${fmt(gr.total_complaints)} city complaints (Jan–Jun 2025), ${fmt(gr.water_drain_complaints)} were about water, drains, or lakes.`}</p>
       <div class="chartbox"><canvas id="c-gmonth"></canvas></div>
       <h3>${kn ? 'ಜನರು ಏನರ ಬಗ್ಗೆ ಹೆಚ್ಚು ದೂರು ನೀಡಿದ್ದಾರೆ?' : 'What people complained about most'}</h3>
-      <table><thead><tr><th>${kn ? 'ಸಮಸ್ಯೆ' : 'Problem type'}</th><th>${kn ? 'ಸಂಖ್ಯೆ' : 'Complaints'}</th></tr></thead><tbody>
-        ${gr.top_water_subcategories.map(r => `<tr><td>${esc(r.sub_category)} <small class="muted">(${esc(r.category)})</small></td><td><b>${fmt(r.count)}</b></td></tr>`).join('')}
-      </tbody></table>
+      <div class="tbl-wrap"><table><thead><tr><th>${kn ? 'ಸಮಸ್ಯೆ' : 'Problem type'}</th><th>${kn ? 'ಸಂಖ್ಯೆ' : 'Complaints'}</th></tr></thead><tbody>
+        ${gr.top_water_subcategories.map(r => {
+          const subT = kn ? (SUBCAT_KN[r.sub_category] || r.sub_category) : r.sub_category;
+          const catT = kn ? (CAT_KN[r.category] || r.category) : r.category;
+          return `<tr><td>${esc(subT)} <small class="muted">(${esc(catT)})</small></td><td><b>${fmt(r.count)}</b></td></tr>`;
+        }).join('')}
+      </tbody></table></div>
       <h3>${kn ? `ಕಣಿವೆ ವಾರ್ಡ್‌ಗಳ ಪಟ್ಟಿ (${rankedWards.length})` : `Valley wards with the most water complaints (${rankedWards.length} wards)`}</h3>
       <p class="muted">${kn ? 'ಯಾವುದೇ ವಾರ್ಡ್‌ಗೆ ಹಂಚಿಕೊಳ್ಳಬಹುದಾದ ಕಾರ್ಡ್ (PNG) ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ.' : 'Tap Save card to download a simple ward summary image you can share.'}</p>
-      <div style="max-height:38vh;overflow:auto"><table><thead><tr><th>#</th><th>${kn ? 'ವಾರ್ಡ್' : 'Ward'}</th><th>${kn ? 'ದೂರುಗಳು' : 'Water'}</th><th>${kn ? 'ಪ್ರತಿ ಕಿಮೀ²' : '/km²'}</th><th>${kn ? 'ಕಾರ್ಡ್' : 'Share'}</th></tr></thead><tbody>
+      <div class="tbl-wrap" style="max-height:38vh;overflow:auto"><table><thead><tr><th>#</th><th>${kn ? 'ವಾರ್ಡ್' : 'Ward'}</th><th>${kn ? 'ದೂರುಗಳು' : 'Water'}</th><th>${kn ? 'ಪ್ರತಿ ಕಿಮೀ²' : '/km²'}</th><th>${kn ? 'ಕಾರ್ಡ್' : 'Share'}</th></tr></thead><tbody>
         ${rankedWards.map(w => `<tr><td>${w.rank}</td><td>${esc(w.ward)}</td><td><b>${fmt(w.water_drain)}</b></td><td>${w.per_km2 != null ? fmt(w.per_km2, 1) : '–'}</td><td><button type="button" class="btn ghost ward-png" data-ward="${esc(w.ward)}" data-wd="${w.water_drain}" data-tot="${w.total}" data-cl="${w.closed_pct}" style="min-height:44px;padding:6px 10px;font-size:.82rem">${kn ? 'ಕಾರ್ಡ್ ಉಳಿಸಿ' : 'Save card'}</button></td></tr>`).join('')}
       </tbody></table></div>` : ''}`;
 
@@ -524,7 +552,8 @@ export async function renderReview(el, lang = 'en') {
 
   destroyCharts();
   if (rain) {
-    barChart(el.querySelector('#c-enso'), ['El Niño', 'Neutral', 'La Niña', '30-yr average'], [avg(elNino), avg(neutral), avg(laNina), rain.lpa_mm], { label: 'mm/yr', color: '#1c5d8c' });
+    const ensoLbls = kn ? ['ಎಲ್ ನಿನೊ', 'ಸಾಮಾನ್ಯ', 'ಲಾ ನಿನಾ', '30-ವರ್ಷ ಸರಾಸರಿ'] : ['El Niño', 'Neutral', 'La Niña', '30-yr average'];
+    barChart(el.querySelector('#c-enso'), ensoLbls, [avg(elNino), avg(neutral), avg(laNina), rain.lpa_mm], { label: kn ? 'ಮಿಮೀ/ವರ್ಷ' : 'mm/yr', unit: kn ? 'ಮಿಮೀ' : 'mm', color: '#1c5d8c' });
   }
   if (gr && rain) {
     const rainJanJun = rain.monthly_normal_mm.slice(0, gr.months.length);
@@ -532,15 +561,15 @@ export async function renderReview(el, lang = 'en') {
       data: {
         labels: gr.months,
         datasets: [
-          { type: 'bar', label: 'Water & drain complaints', data: gr.monthly_water, backgroundColor: '#b32400', yAxisID: 'y' },
-          { type: 'line', label: 'Usual rain (mm)', data: rainJanJun, borderColor: '#1c5d8c', backgroundColor: '#1c5d8c', tension: 0.25, yAxisID: 'y1' },
+          { type: 'bar', label: kn ? 'ನೀರು ಮತ್ತು ಕಾಲುವೆ ದೂರುಗಳು' : 'Water & drain complaints', data: gr.monthly_water, backgroundColor: '#b32400', yAxisID: 'y' },
+          { type: 'line', label: kn ? 'ಸಾಮಾನ್ಯ ಮಳೆ (ಮಿಮೀ)' : 'Usual rain (mm)', data: rainJanJun, borderColor: '#1c5d8c', backgroundColor: '#1c5d8c', tension: 0.25, yAxisID: 'y1' },
         ],
       },
       options: {
         responsive: true, maintainAspectRatio: false, animation: false,
         scales: {
-          y: { position: 'left', title: { display: true, text: 'Complaints' } },
-          y1: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Rain (mm)' } },
+          y: { position: 'left', title: { display: true, text: kn ? 'ದೂರುಗಳು' : 'Complaints' } },
+          y1: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: kn ? 'ಮಳೆ (ಮಿಮೀ)' : 'Rain (mm)' } },
         },
       },
     });
@@ -636,13 +665,13 @@ export function featureCard(layer, props, nearest = null, lang = 'en') {
     ${plainLines.map(p => `<p style="margin:4px 0">${p}</p>`).join('')}
     ${wardBtn}
   </div>
-  <details><summary>${kn ? 'ತಾಂತ್ರಿಕ ವಿವರಗಳು' : 'For researchers: technical record'}</summary><div><table><tbody>${rows}</tbody></table></div></details>`;
+  <details><summary>${kn ? 'ತಾಂತ್ರಿಕ ವಿವರಗಳು' : 'For researchers: technical record'}</summary><div class="tbl-wrap"><table><tbody>${rows}</tbody></table></div></details>`;
 }
 
 const stat = (v, label) => `<div class="kpi"><b>${v}</b><span>${label}</span></div>`;
 
 function statsBlock(s, lcObj, z, kn = false) {
-  if (!s) return '<p class="muted">Drainage statistics are not built yet.</p>';
+  if (!s) return `<p class="muted">${kn ? 'ಜಲಾನಯನ ಅಂಕಿಅಂಶಗಳು ಇನ್ನೂ ಲಭ್ಯವಿಲ್ಲ.' : 'Drainage statistics are not built yet.'}</p>`;
   const built = lcObj?.['Built-up'] != null ? `${fmt(lcObj['Built-up'] * 100, 1)}%` : '–';
   return `<div class="kpis">${[
     stat(`${fmt(s.area_km2, 1)} km²`, kn ? 'ಒಟ್ಟು ವಿಸ್ತೀರ್ಣ' : 'drainage land area'),
@@ -650,7 +679,7 @@ function statsBlock(s, lcObj, z, kn = false) {
     stat(s.elev_mean_m == null ? '–' : `${fmt(s.elev_mean_m, 1)} m`, kn ? 'ಸರಾಸರಿ ಎತ್ತರ' : 'average height above sea'),
     stat(fmt(s.population), kn ? 'ಅಂದಾಜು ಜನಸಂಖ್ಯೆ' : 'estimated residents'),
     stat(built, kn ? 'ಕಟ್ಟಡ ಪ್ರದೇಶ' : 'paved & built-up land'),
-    stat(z?.slope == null ? (s.cropland_pct == null ? '–' : `${fmt(s.cropland_pct, 1)}%`) : `${fmt(z.slope, 1)}°`, z?.slope == null ? 'farmland' : (kn ? 'ನೆಲದ ಇಳಿಜಾರು' : 'ground slope')),
+    stat(z?.slope == null ? (s.cropland_pct == null ? '–' : `${fmt(s.cropland_pct, 1)}%`) : `${fmt(z.slope, 1)}°`, z?.slope == null ? (kn ? 'ಕೃಷಿ ಭೂಮಿ' : 'farmland') : (kn ? 'ನೆಲದ ಇಳಿಜಾರು' : 'ground slope')),
   ].join('')}</div>`;
 }
 
@@ -659,7 +688,7 @@ export function reachCard(p, trace, stats, zonal, lang = 'en') {
   const z = zonal?.watersheds?.[String(p.ws)];
   const stretchWord = n => pl(n, 'stretch', 'stretches');
   return `<div class="stopcard" style="min-height:0">
-    <h3>${esc(kn ? `ನದಿ ಭಾಗ` : 'River stretch')}</h3>
+    <h3>${esc(kn ? 'ನದಿ ಭಾಗ' : 'River stretch')}</h3>
     <p>${kn
       ? `ಈ ನದಿ ಭಾಗಕ್ಕೆ ಮೇಲಿನ <b>${trace.up}</b> ಭಾಗಗಳಿಂದ ಮಳೆನೀರು ಹರಿದು ಬರುತ್ತದೆ ಮತ್ತು ಕೆಳಗಿನ <b>${trace.down}</b> ಭಾಗಗಳ ಮೂಲಕ (${fmt(p.to_mouth_km, 1)} ಕಿಮೀ) ಹೊರಕ್ಕೆ ಸಾಗುತ್ತದೆ.`
       : `Rain enters this river stretch from <b>${trace.up} uphill ${stretchWord(trace.up)}</b> (orange) and flows onward through <b>${trace.down} downstream ${stretchWord(trace.down)}</b> (red, ${fmt(p.to_mouth_km, 1)} km to valley exit).`}</p>
@@ -667,7 +696,9 @@ export function reachCard(p, trace, stats, zonal, lang = 'en') {
   </div>
   <details><summary>${kn ? 'ಸಂಶೋಧಕರಿಗೆ: ಹರಿವಿನ ಅಂಕಿಅಂಶಗಳು' : 'For researchers: drainage area &amp; flow'}</summary><div>
     ${statsBlock(stats, z?.lc, z, kn)}
-    <p class="muted">Estimated long-term flow: ${p.q_mod == null ? '–' : `${fmt(p.q_mod, 2)} m³/s`} (global model estimate, not a stream gauge).</p>
+    <p class="muted">${kn
+      ? `ಅಂದಾಜು ದೀರ್ಘಕಾಲೀನ ಹರಿವು: ${p.q_mod == null ? '–' : `${fmt(p.q_mod, 2)} m³/s`} (ಜಾಗತಿಕ ಮಾದರಿ ಅಂದಾಜು, ನದಿ ಮಾಪಕವಲ್ಲ).`
+      : `Estimated long-term flow: ${p.q_mod == null ? '–' : `${fmt(p.q_mod, 2)} m³/s`} (global model estimate, not a stream gauge).`}</p>
   </div></details>`;
 }
 
@@ -697,24 +728,69 @@ function downstreamSet(byId, startId) {
   return s;
 }
 
-function makeStretchResolver(riverFeatById, wardsFC, kn) {
-  const cache = new Map();
-  return n => {
-    if (cache.has(n.id)) return cache.get(n.id);
-    let label;
+function buildStretchLabels(nodes, riverFeatById, wardsFC, kn) {
+  const meta = nodes.map(n => {
+    const rf = riverFeatById.get(n.id);
+    const cs = rf?.geometry?.coordinates || [];
+    const mid = cs.length ? cs[Math.floor(cs.length / 2)] : [77.5, 12.95];
+    let base;
     if (n.wards?.length) {
-      label = n.wards.slice(0, 2).map(stripWardNum).join(' & ');
+      const clean = [...new Set(n.wards.map(stripWardNum))];
+      base = clean.slice(0, 2).join(' – ');
     } else {
-      const rf = riverFeatById.get(n.id);
-      const cs = rf?.geometry?.coordinates || [];
-      const mid = cs.length ? cs[Math.floor(cs.length / 2)] : [77.5, 12.95];
       const nw = wardsFC ? nearestFeature(mid, wardsFC, true) : null;
       const wName = nw?.f?.properties?.name ? stripWardNum(nw.f.properties.name) : (kn ? 'ವೃಷಭಾವತಿ ಕಣಿವೆ' : 'Vrishabhavati valley');
-      label = kn ? `${wName} ಬಳಿ` : `Near ${wName}`;
+      base = kn ? `${wName} ಬಳಿ` : `Near ${wName}`;
     }
-    cache.set(n.id, label);
-    return label;
-  };
+    return {
+      n, midLon: mid[0], midLat: mid[1], base,
+      isMain: n.name === 'Vrishabhavati River',
+      isOutlet: n.next === 0,
+    };
+  });
+
+  // Sort strictly from upstream to downstream
+  meta.sort((a, b) => (a.n.up_km2 - b.n.up_km2) || (a.n.ord - b.n.ord) || (b.midLat - a.midLat) || (a.midLon - b.midLon));
+
+  const groups = new Map();
+  for (const m of meta) {
+    if (!groups.has(m.base)) groups.set(m.base, []);
+    groups.get(m.base).push(m);
+  }
+
+  const labels = new Map();
+  const used = new Set();
+  for (const m of meta) {
+    const grp = groups.get(m.base);
+    let lbl = m.base;
+    if (grp.length > 1) {
+      const idx = grp.indexOf(m);
+      const areaKm = Math.round(m.n.up_km2);
+      if (m.isOutlet) {
+        lbl = kn ? `${m.base} (ಕಣಿವೆ ಹೊರಹರಿವು, ${areaKm} ಕಿಮೀ²)` : `${m.base} (valley outlet, ${areaKm} km²)`;
+      } else if (m.isMain) {
+        lbl = kn ? `${m.base} (ಮುಖ್ಯ ನದಿ, ${areaKm} ಕಿಮೀ²)` : `${m.base} (main river, ${areaKm} km²)`;
+      } else {
+        const sameAreaPeer = grp.find(o => o !== m && Math.round(o.n.up_km2) === areaKm);
+        let roleEn = idx === 0 ? 'upstream side stream' : idx === grp.length - 1 ? 'lower side stream' : 'mid side stream';
+        let roleKn = idx === 0 ? 'ಮೇಲ್ಭಾಗದ ಉಪ ಕಾಲುವೆ' : idx === grp.length - 1 ? 'ಕೆಳಭಾಗದ ಉಪ ಕಾಲುವೆ' : 'ಮಧ್ಯಭಾಗದ ಉಪ ಕಾಲುವೆ';
+        if (sameAreaPeer) {
+          const isWest = m.midLon <= sameAreaPeer.midLon;
+          roleEn = isWest ? 'west side stream' : 'east side stream';
+          roleKn = isWest ? 'ಪಶ್ಚಿಮ ಉಪ ಕಾಲುವೆ' : 'ಪೂರ್ವ ಉಪ ಕಾಲುವೆ';
+        }
+        lbl = kn ? `${m.base} (${roleKn}, ${areaKm} ಕಿಮೀ²)` : `${m.base} (${roleEn}, ${areaKm} km²)`;
+      }
+    }
+    if (used.has(lbl)) {
+      const side = m.midLat >= 12.92 ? (kn ? 'ಉತ್ತರ' : 'north') : (kn ? 'ದಕ್ಷಿಣ' : 'south');
+      lbl = `${lbl.replace(/\)$/, `, ${side})`)}`;
+    }
+    used.add(lbl);
+    labels.set(m.n.id, lbl);
+  }
+
+  return { orderedNodes: meta.map(m => m.n), stretchLabel: n => labels.get(n.id) || n.name };
 }
 
 function buildCandidates(casc, stretchLabel, kn) {
@@ -723,11 +799,12 @@ function buildCandidates(casc, stretchLabel, kn) {
     const place = stretchLabel(n);
     if ((n.lost_lake_ha || 0) > 0) {
       const topName = n.lost_lake_top?.[0]?.name;
+      const locNote = topName ? `${topName} · ${place}` : place;
       out.push({
         key: `restore:${n.id}`, kind: 'restore', nodeId: n.id,
         label: kn
-          ? `${topName || place} ಬಳಿ ಕಳೆದುಹೋದ ಕೆರೆ ಪುನರುಜ್ಜೀವನ (${fmt(n.lost_lake_ha, 1)} ಹೆ.)`
-          : `Restore lost lakes near ${topName || place} (${fmt(n.lost_lake_ha, 1)} ha)`,
+          ? `${locNote} — ಕಳೆದುಹೋದ ಕೆರೆ ಪುನರುಜ್ಜೀವನ (${fmt(n.lost_lake_ha, 1)} ಹೆ.)`
+          : `Restore lost lakes — ${locNote} (${fmt(n.lost_lake_ha, 1)} ha)`,
         reason: kn
           ? 'ಕೆರೆಗಳನ್ನು ಪುನರುಜ್ಜೀವನಗೊಳಿಸುವುದರಿಂದ ಮಳೆನೀರು ರಸ್ತೆಗಳಿಗೆ ಬರುವ ಮುನ್ನವೇ ಸಂಗ್ರಹವಾಗುತ್ತದೆ.'
           : 'Bringing back lost lake beds stores storm runoff before it reaches roads downstream.',
@@ -738,8 +815,8 @@ function buildCandidates(casc, stretchLabel, kn) {
       out.push({
         key: `clear:${n.id}`, kind: 'clear', nodeId: n.id,
         label: kn
-          ? (nb === 1 ? `${place} ಬಳಿ 1 ಕಾಲುವೆ ತಡೆ ತೆರವು` : `${place} ಬಳಿ ${nb} ಕಾಲುವೆ ತಡೆಗಳನ್ನು ತೆರವುಗೊಳಿಸಿ`)
-          : `Clear ${nb} blocked drain ${pl(nb, 'spot', 'spots')} near ${place}`,
+          ? (nb === 1 ? `${place} — 1 ಕಾಲುವೆ ತಡೆ ತೆರವು` : `${place} — ${nb} ಕಾಲುವೆ ತಡೆಗಳನ್ನು ತೆರವುಗೊಳಿಸಿ`)
+          : `Clear ${nb} blocked drain ${pl(nb, 'spot', 'spots')} — ${place}`,
         reason: kn
           ? 'ಕಸ ಮತ್ತು ತಡೆಗಳನ್ನು ತೆಗೆಯುವುದರಿಂದ ರಸ್ತೆಗಳಲ್ಲಿ ನೀರು ನಿಲ್ಲುವುದು ತಪ್ಪುತ್ತದೆ.'
           : 'Clearing solid waste and choked culverts stops water from backing up onto streets.',
@@ -748,7 +825,7 @@ function buildCandidates(casc, stretchLabel, kn) {
     if (n.has_audit_data || (n.drains || 0) > 0) {
       out.push({
         key: `desilt:${n.id}`, kind: 'desilt', nodeId: n.id,
-        label: kn ? `${place} ಬಳಿ ಕಾಲುವೆ ಹೂಳು ತೆಗೆಯಿರಿ` : `Desilt storm drain channel near ${place}`,
+        label: kn ? `${place} — ಕಾಲುವೆ ಹೂಳು ತೆಗೆಯಿರಿ` : `Desilt storm drain — ${place}`,
         reason: kn
           ? 'ಹೂಳು ತೆಗೆಯುವುದರಿಂದ ಮಳೆನೀರು ವೇಗವಾಗಿ ಹರಿದುಹೋಗಲು ಜಾಗವಾಗುತ್ತದೆ.'
           : 'Digging out accumulated mud gives stormwater more room to flow safely.',
@@ -868,7 +945,7 @@ export async function renderCascade(el, map, lang = 'en') {
     loadJSON('assumptions.json'),
   ]);
   if (!casc?.nodes?.length || !rivers?.features?.length) {
-    el.innerHTML = '<div class="notice">Simulation data is not available right now. Check your connection and reload.</div>';
+    el.innerHTML = `<div class="notice">${kn ? 'ಮಳೆ ಪರೀಕ್ಷೆ ಮಾಹಿತಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.' : 'Simulation data is not available right now. Check your connection and reload.'}</div>`;
     return;
   }
   const graph = buildCascadeGraph(casc);
@@ -876,8 +953,7 @@ export async function renderCascade(el, map, lang = 'en') {
   const lostHa = ls?.lost?.area_inside_basin_ha ?? 0;
   const lostBufHa = ls?.lost?.area_with_buffer_union_ha ?? 0;
   const riverFeatById = new Map(rivers.features.map(f => [f.properties.id, f]));
-  const stretchLabel = makeStretchResolver(riverFeatById, wardsFC, kn);
-  const sortedByArea = [...casc.nodes].sort((a, b) => stretchLabel(a).localeCompare(stretchLabel(b)));
+  const { orderedNodes, stretchLabel } = buildStretchLabels(casc.nodes, riverFeatById, wardsFC, kn);
   const candidates = buildCandidates(casc, stretchLabel, kn);
   const activeFixes = new Set();
   let forecastRainMm = null;
@@ -904,11 +980,12 @@ export async function renderCascade(el, map, lang = 'en') {
   const initPriority = aVal('default_priority_weight', 0);
 
   const presets = [
-    { mm: 40, name: kn ? 'ಸಾಮಾನ್ಯ ಮಳೆ ದಿನ' : 'Normal monsoon day', sub: '40 mm/day' },
-    { mm: 90, name: kn ? 'ಭಾರಿ ಮಳೆ' : 'Heavy rain', sub: '90 mm/day' },
-    { mm: 160, name: kn ? 'ಅತಿವೃಷ್ಟಿ ಮಳೆ' : 'Extreme storm', sub: '160 mm/day' },
+    { mm: 40, name: kn ? 'ಸಾಮಾನ್ಯ ಮಳೆ ದಿನ' : 'Normal monsoon day', sub: kn ? '40 ಮಿಮೀ/ದಿನ' : '40 mm/day' },
+    { mm: 90, name: kn ? 'ಭಾರಿ ಮಳೆ' : 'Heavy rain', sub: kn ? '90 ಮಿಮೀ/ದಿನ' : '90 mm/day' },
+    { mm: 160, name: kn ? 'ಅತಿವೃಷ್ಟಿ ಮಳೆ' : 'Extreme storm', sub: kn ? '160 ಮಿಮೀ/ದಿನ' : '160 mm/day' },
   ];
 
+  const sensorIds = [41350008, 41350007, 41350665];
   el.innerHTML = `<h2>${kn ? 'ಮಳೆ ಬಂದರೆ ಏನಾಗುತ್ತದೆ?' : 'What if it rains?'}</h2>
     <div class="what-box">
       <b>${kn ? 'ಇಲ್ಲಿ ಏನನ್ನು ನೋಡುತ್ತಿದ್ದೀರಿ?' : 'What am I looking at?'}</b>
@@ -918,11 +995,15 @@ export async function renderCascade(el, map, lang = 'en') {
     </div>
     <p style="margin:4px 0"><button type="button" id="c-glossary-btn" class="term-help" aria-expanded="false">${kn ? '❓ ಈ ಪದಗಳ ಅರ್ಥವೇನು?' : '❓ What do Raja Kaluve and million litres mean?'}</button></p>
     <div id="c-glossary" class="term-note" hidden>
-      <b>Raja Kaluve:</b> Bengaluru’s main open storm drains that carry rain from neighbourhoods toward lakes and the Vrishabhavati river.<br>
-      <b>Million litres (ML):</b> 1 million litres fills about 400 typical 2,500-litre rooftop water tanks.<br>
-      <b>Street waterlogging chance:</b> Local ground risk (flat slope, dense buildings, blocked drains, lost lakes) separate from river flow.
+      ${kn
+        ? `<b>ರಾಜಕಾಲುವೆ:</b> ಬೀದಿಗಳ ಮಳೆನೀರನ್ನು ಕೆರೆಗಳು ಮತ್ತು ವೃಷಭಾವತಿ ನದಿಗೆ ಸಾಗಿಸುವ ಮುಖ್ಯ ಕಾಲುವೆಗಳು.<br>
+           <b>ಮಿಲಿಯನ್ ಲೀಟರ್:</b> 1 ಮಿಲಿಯನ್ ಲೀಟರ್ ಎಂದರೆ ಸುಮಾರು 400 ಮನೆಗಳ 2,500-ಲೀಟರ್ ನೀರಿನ ಟ್ಯಾಂಕ್‌ಗಳಷ್ಟು ನೀರು.<br>
+           <b>ಬೀದಿಯಲ್ಲಿ ನೀರು ನಿಲ್ಲುವ ಸಾಧ್ಯತೆ:</b> ನದಿ ಹರಿವಿನಿಂದ ಪ್ರತ್ಯೇಕವಾಗಿ, ಸ್ಥಳೀಯ ಇಳಿಜಾರು, ಕಟ್ಟಡ ಸಾಂದ್ರತೆ ಮತ್ತು ತಡೆಗಳಿಂದ ಆಗುವ ಅಂದಾಜು.`
+        : `<b>Raja Kaluve:</b> Bengaluru’s main open storm drains that carry rain from neighbourhoods toward lakes and the Vrishabhavati river.<br>
+           <b>Million litres:</b> 1 million litres fills about 400 typical 2,500-litre rooftop water tanks.<br>
+           <b>Street waterlogging chance:</b> Local ground risk (flat slope, dense buildings, blocked drains, lost lakes) separate from river flow.`}
     </div>
-    <div class="preset-grid" role="group" aria-label="Rain scenario presets">
+    <div class="preset-grid" role="group" aria-label="${kn ? 'ಮಳೆ ಹಂತಗಳ ಆಯ್ಕೆ' : 'Rain scenario presets'}">
       ${presets.map(p => `<button type="button" class="preset-btn ${p.mm === 90 ? 'active' : ''}" data-mm="${p.mm}">${esc(p.name)}<small>${esc(p.sub)}</small></button>`).join('')}
     </div>
     <div class="row" style="align-items:center">
@@ -930,14 +1011,15 @@ export async function renderCascade(el, map, lang = 'en') {
       <button type="button" id="c-manual-btn" class="btn ghost" hidden>${kn ? 'ಮರಳಿ ಆಯ್ಕೆಗೆ' : 'Back to rain presets'}</button>
     </div>
     <div id="c-forecast-box"></div>
-    <details id="c-finetune"><summary>${kn ? 'ಮಳೆ ಪ್ರಮಾಣವನ್ನು ಸರಿಹೊಂದಿಸಿ' : 'Fine-tune rain depth'} (<span id="c-rain-val">90</span> mm/day)</summary><div>
-      <input id="c-rain" type="range" min="40" max="200" step="10" value="90" style="width:100%" aria-label="Rainfall depth in millimetres per day">
+    <details id="c-finetune"><summary>${kn ? 'ಮಳೆ ಪ್ರಮಾಣವನ್ನು ಸರಿಹೊಂದಿಸಿ' : 'Fine-tune rain depth'} (<span id="c-rain-val">90</span> ${kn ? 'ಮಿಮೀ/ದಿನ' : 'mm/day'})</summary><div>
+      <input id="c-rain" type="range" min="40" max="200" step="10" value="90" style="width:100%" aria-label="${kn ? 'ಮಳೆ ಪ್ರಮಾಣ ಮಿಮೀಗಳಲ್ಲಿ' : 'Rainfall depth in millimetres per day'}">
     </div></details>
     <div style="margin:10px 0">
-      <label for="c-block" style="font-weight:700;display:block;margin-bottom:4px">${kn ? 'ಒಂದು ಕಾಲುವೆ ಕಟ್ಟಿಕೊಂಡರೆ ಏನಾಗುತ್ತದೆ:' : 'What if a drain is blocked at…'}</label>
+      <label for="c-block" style="font-weight:700;display:block;margin-bottom:2px">${kn ? 'ಒಂದು ಕಾಲುವೆ ಕಟ್ಟಿಕೊಂಡರೆ ಏನಾಗುತ್ತದೆ:' : 'What if a drain is blocked at…'}</label>
+      <div class="muted" style="font-size:.82rem;margin-bottom:4px">${kn ? 'ಮೇಲ್ಭಾಗದಿಂದ ಕೆಳಭಾಗದ ಹರಿವಿನ ಕ್ರಮದಲ್ಲಿ ಪಟ್ಟಿ ಮಾಡಲಾಗಿದೆ' : 'Listed from upstream to downstream (smaller drains first → valley outlet)'}</div>
       <select id="c-block" style="width:100%;min-height:44px;padding:8px 10px;border-radius:8px;border:1.5px solid var(--ink);background:var(--card);color:var(--ink)">
         <option value="">${kn ? 'ಯಾವುದೇ ತಡೆ ಇಲ್ಲ (ಮುಕ್ತ ಹರಿವು)' : 'Nothing blocked (open drain)'}</option>
-        ${sortedByArea.map(n => `<option value="${n.id}">${esc(stretchLabel(n))}</option>`).join('')}
+        ${orderedNodes.map(n => `<option value="${n.id}">${esc(stretchLabel(n))}</option>`).join('')}
       </select>
     </div>
 
@@ -978,18 +1060,19 @@ export async function renderCascade(el, map, lang = 'en') {
     <div class="notice" style="padding:10px 12px">
       <b id="c-lake-kpi">${kn ? 'ಕಳೆದುಹೋದ ಕೆರೆಗಳು ನೀರು ಹಿಡಿದಿಟ್ಟುಕೊಳ್ಳಬಹುದಿತ್ತು.' : 'Lost lakes could have held about – billion litres.'}</b>
       <div class="muted" id="c-lake-sub"></div>
-      <label class="lrow" style="margin-top:6px">${kn ? 'ಕೆರೆ ಆಳ (ಅಂದಾಜು):' : 'If restored lake depth was:'} <b id="c-depth-val">1.0</b> m <span class="badge Placeholder">placeholder</span>
-        <input id="c-depth" type="range" min="0.5" max="2.0" step="0.1" value="1.0" aria-label="Assumed lake depth in metres">
+      <label class="lrow" style="margin-top:6px">${kn ? 'ಕೆರೆ ಆಳ (ಅಂದಾಜು):' : 'If restored lake depth was:'} <b id="c-depth-val">1.0</b> ${kn ? 'ಮೀ' : 'm'} <span class="badge Placeholder">placeholder</span>
+        <input id="c-depth" type="range" min="0.5" max="2.0" step="0.1" value="1.0" aria-label="${kn ? 'ಕೆರೆ ಆಳ ಮೀಟರ್‌ಗಳಲ್ಲಿ' : 'Assumed lake depth in metres'}">
       </label>
     </div>
     <details id="c-sensors-details" style="margin-top:10px"><summary>${kn ? 'ಸಂಶೋಧಕರಿಗೆ: ಲೆಕ್ಕಾಚಾರದ ವಿಧಾನ ಮತ್ತು ಸೆನ್ಸರ್ ಪರೀಕ್ಷೆ' : 'For researchers: how we calculated this &amp; sensor alerts'}</summary>
       <div>
-        <p class="muted" style="margin-top:0"><b>Station choke alerts:</b> Simulate an 80% blocked drain alert at key stations along the main river:</p>
+        <p class="muted" style="margin-top:0"><b>${kn ? 'ಕಾಲುವೆ ತಡೆ ಎಚ್ಚರಿಕೆ ಪರೀಕ್ಷೆ:' : 'Blocked-drain station alerts:'}</b> ${kn ? 'ಮುಖ್ಯ ನದಿಯ 3 ಕೇಂದ್ರಗಳಲ್ಲಿ 80% ತಡೆ ಉಂಟಾದರೆ ಏನಾಗುತ್ತದೆ ನೋಡಿ:' : 'Simulate an 80% blocked drain alert along the main river:'}</p>
         <div class="row" style="gap:6px;margin:4px 0 10px" id="c-sensors">
-          <button type="button" class="btn ghost sensor-btn" data-reach="41350008" style="font-size:.82rem">Rajajinagara &gt;80%</button>
-          <button type="button" class="btn ghost sensor-btn" data-reach="41350007" style="font-size:.82rem">Nayanda Halli &gt;80%</button>
-          <button type="button" class="btn ghost sensor-btn" data-reach="41350665" style="font-size:.82rem">Kengeri &gt;80%</button>
-          <button type="button" class="btn ghost sensor-btn" data-reach="" style="font-size:.82rem">Clear alert</button>
+          ${sensorIds.map(sid => {
+            const sn = graph.byId.get(sid);
+            return `<button type="button" class="btn ghost sensor-btn" data-reach="${sid}" style="font-size:.82rem">${esc(stretchLabel(sn))} &gt;80%</button>`;
+          }).join('')}
+          <button type="button" class="btn ghost sensor-btn" data-reach="" style="font-size:.82rem">${kn ? 'ಎಚ್ಚರಿಕೆ ತೆರವು' : 'Clear alert'}</button>
         </div>
         <p class="muted"><b>SCS Curve Number (SCS-CN) runoff method:</b> Assumes Hydrologic Soil Group C and normal Antecedent Moisture Condition II from 10 m ESA WorldCover land cover (outer reaches outside <code>tif1.tif</code> use CN = ${casc.assumptions?.outside_wc_cn ?? 82}).</p>
         <ul class="muted" style="padding-left:18px;margin:6px 0">
@@ -999,9 +1082,9 @@ export async function renderCascade(el, map, lang = 'en') {
           <li><b>Desilt channel:</b> cuts volume-stage conveyance stress in single-fix exploration.</li>
           <li><b>Chance of water collecting on streets:</b> separate 0–99 local index from Copernicus slope, built-up %, bottlenecks/km², lost lakes, drain edge density, and known flood spots (zero upstream routing).</li>
         </ul>
-        <table><thead><tr><th>Land cover</th><th>CN</th><th>Why</th></tr></thead><tbody>
+        <div class="tbl-wrap"><table><thead><tr><th>Land cover</th><th>CN</th><th>Why</th></tr></thead><tbody>
           ${(casc.cn_table || []).map(r => `<tr><td>${esc(r.class)}</td><td><b>${r.cn}</b></td><td><small class="muted">${esc(r.rationale)}</small></td></tr>`).join('')}
-        </tbody></table>
+        </tbody></table></div>
       </div>
     </details>`;
 
@@ -1287,7 +1370,9 @@ export async function renderCascade(el, map, lang = 'en') {
     el.querySelector('#c-lake-kpi').textContent = kn
       ? `ಕಳೆದುಹೋದ ಕೆರೆಗಳು ಸುಮಾರು ${blIn.toFixed(2)} ಶತಕೋಟಿ ಲೀಟರ್ ನೀರು ಹಿಡಿದಿಟ್ಟುಕೊಳ್ಳಬಹುದಿತ್ತು.`
       : `Lost lakes could have held about ${blIn.toFixed(2)} billion litres.`;
-    el.querySelector('#c-lake-sub').textContent = `${fmt(lostHa, 1)} ha inside the valley × ${depth.toFixed(1)} m depth (${blBuf.toFixed(2)} billion litres including valley edge).`;
+    el.querySelector('#c-lake-sub').textContent = kn
+      ? `ಕಣಿವೆಯೊಳಗಿನ ${fmt(lostHa, 1)} ಹೆಕ್ಟೇರ್ × ${depth.toFixed(1)} ಮೀ ಆಳ (ಅಂಚು ಸೇರಿಸಿ ${blBuf.toFixed(2)} ಶತಕೋಟಿ ಲೀ.).`
+      : `${fmt(lostHa, 1)} ha inside the valley × ${depth.toFixed(1)} m depth (${blBuf.toFixed(2)} billion litres including valley edge).`;
 
     const simOptsBase = { rainMm: rain, blockId, depthM: depth, assumptions: assumptionsState, encroachedReaches };
     const refNormal = simulateCascade(casc, graph, { rainMm: 40, blockId: null, depthM: depth, assumptions: assumptionsState, encroachedReaches });
@@ -1326,7 +1411,7 @@ export async function renderCascade(el, map, lang = 'en') {
         while (cur && graph.byId.has(cur) && !seenH.has(cur)) {
           seenH.add(cur);
           const rf = riverFeatById.get(cur);
-          if (rf) hopFeats.push({ ...rf, properties: { ...rf.properties, hop, hop_label: hop === 0 ? 'BLOCKED' : `Step ${hop}` } });
+          if (rf) hopFeats.push({ ...rf, properties: { ...rf.properties, hop, hop_label: hop === 0 ? (kn ? 'ತಡೆ' : 'BLOCKED') : (kn ? `ಹಂತ ${hop}` : `Step ${hop}`) } });
           cur = graph.byId.get(cur).next;
           hop++;
         }
@@ -1345,27 +1430,25 @@ export async function renderCascade(el, map, lang = 'en') {
     const kengeriRatio = Math.max(1, kengeriML / kengeriNormML);
 
     const high = casc.nodes.filter(n => sim.scores.get(n.id) >= 50).sort((a, b) => sim.scores.get(b.id) - sim.scores.get(a.id));
-    const affectedWards = [...new Set(high.flatMap(n => n.wards))];
     const topStretch = high[0] || [...casc.nodes].sort((a, b) => sim.scores.get(b.id) - sim.scores.get(a.id))[0];
-    const topWardsTxt = affectedWards.length ? affectedWards.slice(0, 4).map(stripWardNum).join(', ') : stretchLabel(topStretch);
+    const topWardsTxt = stretchLabel(topStretch);
     const baseRiskSum = [...baseSim.scores.values()].reduce((a, b) => a + b, 0);
     const afterRiskSum = [...sim.scores.values()].reduce((a, b) => a + b, 0);
     const storedExtraML = ([...sim.storedM3.values()].reduce((a, b) => a + b, 0) - [...baseSim.storedM3.values()].reduce((a, b) => a + b, 0)) / 1000;
 
     let blockedBanner = '';
     if (blockId && graph.byId.has(blockId)) {
-      const dsWards = [];
+      const dsNames = [];
       let cur = blockId;
       const seenW = new Set();
       while (cur && graph.byId.has(cur) && !seenW.has(cur)) {
         seenW.add(cur);
-        for (const w of graph.byId.get(cur).wards || []) {
-          const cleanW = stripWardNum(w);
-          if (!dsWards.includes(cleanW)) dsWards.push(cleanW);
-        }
+        dsNames.push(stretchLabel(graph.byId.get(cur)));
         cur = graph.byId.get(cur).next;
       }
-      blockedBanner = `<div class="notice"><b>Blocked drain impact:</b> Extra backup flows downstream past <b>${esc(dsWards.slice(0, 5).join(', ') || stretchLabel(graph.byId.get(blockId)))}</b> (highlighted in orange/purple on the map).</div>`;
+      blockedBanner = kn
+        ? `<div class="notice"><b>ತಡೆ ಪ್ರಭಾವ:</b> ಹೆಚ್ಚುವರಿ ನೀರು ಕೆಳಗಿನ <b>${esc(dsNames.slice(0, 3).join(' → '))}</b> ಭಾಗಗಳತ್ತ ಹರಿಯುತ್ತದೆ (ನಕ್ಷೆಯಲ್ಲಿ ಕಿತ್ತಳೆ/ನೇರಳೆ ಬಣ್ಣದಲ್ಲಿ ತೋರಿಸಿದೆ).</div>`
+        : `<div class="notice"><b>Blocked drain impact:</b> Extra backup flows downstream past <b>${esc(dsNames.slice(0, 3).join(' → '))}</b> (highlighted in orange and purple on the map).</div>`;
     }
 
     const stormWord = rain >= 140 ? (kn ? 'ಅತಿವೃಷ್ಟಿ ಮಳೆಯಲ್ಲಿ' : 'In an extreme storm') : rain >= 80 ? (kn ? 'ಭಾರಿ ಮಳೆಯಲ್ಲಿ' : 'In heavy rain') : (kn ? 'ಸಾಮಾನ್ಯ ಮಾನ್ಸೂನ್ ಮಳೆಯಲ್ಲಿ' : 'On a normal monsoon day');
@@ -1377,7 +1460,7 @@ export async function renderCascade(el, map, lang = 'en') {
     el.querySelector('#c-out').innerHTML = `
       <div class="stopcard" id="c-plain-summary" style="min-height:0">
         <p style="margin:0 0 6px;font-size:1rem">${plainSummary}</p>
-        <p class="muted" style="margin:0"><b>${kn ? 'ಮೊದಲು ಗಮನಿಸಬೇಕಾದ ಪ್ರದೇಶಗಳು:' : 'Act first in:'}</b> ${esc(topWardsTxt)} — ${kn ? 'ಇಲ್ಲಿ ಹೆಚ್ಚು ನೀರು ಸೇರುತ್ತದೆ ಮತ್ತು ತಡೆಗಳಿವೆ.' : 'most upstream runoff and blocked spots meet here.'}</p>
+        <p class="muted" style="margin:0"><b>${kn ? 'ಮೊದಲು ಗಮನಿಸಬೇಕಾದ ಭಾಗ:' : 'Act first in:'}</b> ${esc(topWardsTxt)} — ${kn ? 'ಇಲ್ಲಿ ಹೆಚ್ಚು ನೀರು ಸೇರುತ್ತದೆ ಮತ್ತು ತಡೆಗಳಿವೆ.' : 'most upstream runoff and blocked spots meet here.'}</p>
       </div>
       ${blockedBanner}
       <div class="kpis">
@@ -1385,8 +1468,10 @@ export async function renderCascade(el, map, lang = 'en') {
         <div class="kpi"><b>${high.length} / ${casc.nodes.length}</b><span>${kn ? 'ಹೆಚ್ಚು ಅಪಾಯದ ಭಾಗಗಳು' : `${pl(high.length, 'stretch', 'stretches')} at High risk`}</span></div>
       </div>
       ${activeFixes.size ? `<div class="why-box">
-        <b>Fixes tested (${activeFixes.size}):</b> Overall downstream stress drops by <b>${baseRiskSum - afterRiskSum} pts</b>${storedExtraML > 0 ? ` and <b>${fmt(storedExtraML, 1)} million litres</b> is held safely in lakes` : ''}.
-        <button type="button" id="c-clear-fixes" class="btn ghost" style="margin-top:6px">Reset tested fixes</button>
+        ${kn
+          ? `<b>ಪರೀಕ್ಷಿಸಿದ ಕಾಮಗಾರಿಗಳು (${activeFixes.size}):</b> ಕೆಳಹರಿವಿನ ಒತ್ತಡ <b>${baseRiskSum - afterRiskSum} ಅಂಕ</b> ಕಡಿಮೆಯಾಗಿದೆ${storedExtraML > 0 ? ` ಮತ್ತು <b>${fmt(storedExtraML, 1)} ಮಿಲಿಯನ್ ಲೀ.</b> ಕೆರೆಗಳಲ್ಲಿ ಸಂಗ್ರಹವಾಗುತ್ತದೆ` : ''}.`
+          : `<b>Fixes tested (${activeFixes.size}):</b> Overall downstream stress drops by <b>${baseRiskSum - afterRiskSum} pts</b>${storedExtraML > 0 ? ` and <b>${fmt(storedExtraML, 1)} million litres</b> is held safely in lakes` : ''}.`}
+        <button type="button" id="c-clear-fixes" class="btn ghost" style="margin-top:6px">${kn ? 'ಪರೀಕ್ಷಿಸಿದ ಕಾಮಗಾರಿಗಳನ್ನು ತೆರವುಗೊಳಿಸಿ' : 'Reset tested fixes'}</button>
       </div>` : ''}
       <h3>${kn ? 'ಮೊದಲು ಯಾವುದನ್ನು ಸರಿಪಡಿಸಬೇಕು? (ಟಾಪ್ 10)' : 'What should we fix first? (Top 10)'}</h3>
       <p class="muted">${kn ? 'ನಕ್ಷೆಯಲ್ಲಿ ನೋಡಲು ಒತ್ತಿ; ಪರಿಣಾಮ ನೋಡಲು ಬಾಕ್ಸ್ ಟಿಕ್ ಮಾಡಿ.' : 'Tick any fix to test how much it reduces flooding downstream. Tap the text to zoom the map.'}</p>
@@ -1394,20 +1479,20 @@ export async function renderCascade(el, map, lang = 'en') {
         ${ranked.map((r, idx) => {
           const on = activeFixes.has(r.key);
           const extra = r.storedML > 0
-            ? `${fmt(r.storedML, 0)} million litres stored`
-            : `Helps ${r.dsCount} downstream ${pl(r.dsCount, 'stretch', 'stretches')}`;
+            ? (kn ? `${fmt(r.storedML, 0)} ಮಿಲಿಯನ್ ಲೀ. ಸಂಗ್ರಹ` : `${fmt(r.storedML, 0)} million litres stored`)
+            : (kn ? `ಕೆಳಗಿನ ${r.dsCount} ಭಾಗಗಳಿಗೆ ನೆರವು` : `Helps ${r.dsCount} downstream ${pl(r.dsCount, 'stretch', 'stretches')}`);
           return `<li class="fix-item" data-nid="${r.nodeId}">
-            <input type="checkbox" data-fix="${esc(r.key)}" ${on ? 'checked' : ''} aria-label="Test fix ${idx + 1}: ${esc(r.label)}">
+            <input type="checkbox" data-fix="${esc(r.key)}" ${on ? 'checked' : ''} aria-label="${esc(r.label)}">
             <div class="fix-body">
-              <div class="fix-top"><b>${idx + 1}. ${esc(r.label)}</b><span class="ok">−${r.riskDrop} pts</span></div>
+              <div class="fix-top"><b>${idx + 1}. ${esc(r.label)}</b><span class="ok">−${r.riskDrop} ${kn ? 'ಅಂಕ' : 'pts'}</span></div>
               <div class="muted">${esc(r.reason)} (${esc(extra)})</div>
             </div>
           </li>`;
         }).join('')}
       </ol>
-      <details style="margin-top:10px"><summary>${kn ? 'ಸಂಶೋಧಕರಿಗೆ: ವಿವರವಾದ ಅಂಕಿಅಂಶಗಳು' : 'For researchers: detailed flow &amp; street risk numbers'}</summary><div>
-        <p class="muted">Compare <b>how much water flows through here</b> (upstream + local runoff in ML and m³/s) against <b>chance of water collecting on streets</b> (local slope, concrete cover, blocked spots).</p>
-        <table><thead><tr><th>Area</th><th>Water flowing through</th><th>Flow risk</th><th>Street waterlogging</th></tr></thead><tbody>
+      <details style="margin-top:10px"><summary>${kn ? 'ಸಂಶೋಧಕರಿಗೆ: ವಿವರವಾದ ಅಂಕಿಅಂಶಗಳು' : 'For researchers: detailed flow &amp; street risk numbers'}</summary><div class="tbl-wrap">
+        <p class="muted">${kn ? 'ನದಿ ಹರಿವು (ML, m³/s) ಮತ್ತು ಬೀದಿಯಲ್ಲಿ ನೀರು ನಿಲ್ಲುವ ಅಂದಾಜನ್ನು ಹೋಲಿಸಿ.' : 'Compare <b>how much water flows through here</b> (upstream + local runoff in ML and m³/s) against <b>chance of water collecting on streets</b> (local slope, concrete cover, blocked spots).'}</p>
+        <table><thead><tr><th>${kn ? 'ಪ್ರದೇಶ' : 'Area'}</th><th>${kn ? 'ಹರಿವು' : 'Water flowing through'}</th><th>${kn ? 'ಹರಿವಿನ ಅಪಾಯ' : 'Flow risk'}</th><th>${kn ? 'ಬೀದಿ ನೀರು' : 'Street waterlogging'}</th></tr></thead><tbody>
           ${[...casc.nodes].sort((a, b) => sim.routedM3.get(b.id) - sim.routedM3.get(a.id)).slice(0, 8).map(n => {
             const s = sim.scores.get(n.id);
             const t = tierInfo(s);
@@ -1418,7 +1503,7 @@ export async function renderCascade(el, map, lang = 'en') {
             return `<tr class="click" data-nid="${n.id}"><td>${esc(stretchLabel(n))}</td><td><b>${fmt(rML, 0)} ML</b><br><small class="muted">${fmt(rM3s, 1)} m³/s</small></td><td class="${t.cls}"><span class="tier ${t.cls}">${t.icon} ${t.label} (${s})</span></td><td class="${lt.cls}"><span class="tier ${lt.cls}">${lt.icon} ${lt.label} (${lr})</span></td></tr>`;
           }).join('')}
         </tbody></table>
-        <p class="muted" style="margin-top:8px"><b>Important note:</b> Uncalibrated map estimate (${fmt(flowRatio, 1)}× outlet volume vs 40 mm day), not an exact depth meter.</p>
+        <p class="muted" style="margin-top:8px"><b>${kn ? 'ಸೂಚನೆ:' : 'Important note:'}</b> ${kn ? `ಇದು ಮಾಪನಾಂಕ ರಹಿತ ನಕ್ಷೆ ಅಂದಾಜು (ಸಾಮಾನ್ಯ ದಿನದ ${fmt(flowRatio, 1)} ಪಟ್ಟು).` : `Uncalibrated map estimate (${fmt(flowRatio, 1)}× outlet volume vs 40 mm day), not an exact depth meter.`}</p>
       </div></details>`;
 
     el.querySelector('#c-clear-fixes')?.addEventListener('click', () => { activeFixes.clear(); planMapActive = false; run(); });
@@ -1438,14 +1523,18 @@ export async function renderCascade(el, map, lang = 'en') {
     if (forecastMeta) {
       const fBox = el.querySelector('#c-forecast-box');
       if (forecastMeta.error) {
-        fBox.innerHTML = `<div class="notice">Weather forecast unavailable right now (${esc(forecastMeta.error)}). Using your selected rainfall (${sliderRain} mm/day).</div>`;
+        fBox.innerHTML = `<div class="notice">${kn
+          ? `ಹವಾಮಾನ ಮುನ್ಸೂಚನೆ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ (${esc(forecastMeta.error)}). ನೀವು ಆಯ್ಕೆ ಮಾಡಿದ ${sliderRain} ಮಿಮೀ/ದಿನ ಬಳಸಲಾಗುತ್ತಿದೆ.`
+          : `Weather forecast unavailable right now (${esc(forecastMeta.error)}). Using your selected rainfall (${sliderRain} mm/day).`}</div>`;
       } else {
         const times = forecastMeta.daily.time || [];
         const sums = forecastMeta.daily.precipitation_sum || [];
         fBox.innerHTML = `<div class="notice">
-          <b>Forecast ${fmt(forecastRainMm, 1)} mm tomorrow (peak ${fmt(forecastMeta.maxPeakHrMm, 1)} mm/hr):</b> watch <b>${esc(topWardsTxt)}</b>.
-          <div class="muted" style="margin-top:4px">7-day outlook: ${sums.map((v, idx) => `${esc((times[idx] || '').slice(5))}: ${fmt(v, 1)} mm`).join(' · ')}</div>
-          <div class="muted">Source: ${esc(forecastMeta.provider || 'Live weather')}</div>
+          <b>${kn
+            ? `ನಾಳೆ ${fmt(forecastRainMm, 1)} ಮಿಮೀ ಮಳೆ ಮುನ್ಸೂಚನೆ (ಗರಿಷ್ಠ ${fmt(forecastMeta.maxPeakHrMm, 1)} ಮಿಮೀ/ಗಂಟೆ):`
+            : `Forecast ${fmt(forecastRainMm, 1)} mm tomorrow (peak ${fmt(forecastMeta.maxPeakHrMm, 1)} mm/hr):`}</b> ${esc(topWardsTxt)}.
+          <div class="muted" style="margin-top:4px">${kn ? '7 ದಿನಗಳ ಮುನ್ಸೂಚನೆ:' : '7-day outlook:'} ${sums.map((v, idx) => `${esc((times[idx] || '').slice(5))}: ${fmt(v, 1)} mm`).join(' · ')}</div>
+          <div class="muted">${kn ? 'ಮೂಲ:' : 'Source:'} ${esc(forecastMeta.provider || 'Live weather')}</div>
         </div>`;
       }
     }
