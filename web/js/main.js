@@ -2,7 +2,7 @@ import { loadJSON, clearLoadCache, esc, fmt, buildTopology, upstreamLevels, down
 import { LAYERS, THEMES, addLayer, layerIds, setOpacity } from './layers.js';
 import { renderLegend } from './legend.js';
 import { renderStory, stopStory } from './story.js';
-import { renderStart, renderReview, renderCascade, renderReport, downloadWardCard, featureCard, destroyCharts, reachCard, watershedCard, resolveWardFeature } from './panels.js';
+import { renderStart, renderReview, renderCascade, renderReport, renderRegistry, renderMaintenance, renderGovernance, drainTraceCard, downloadWardCard, featureCard, destroyCharts, reachCard, watershedCard, resolveWardFeature } from './panels.js';
 
 const BOUNDS = [[77.38, 12.85], [77.61, 13.05]]; // Vrishabhavati valley extent
 const FIRST_TIP_KEY = 'jala_first_tip_seen_v1';
@@ -49,6 +49,9 @@ export const I18N = {
     journey: 'The Story',
     cascade: 'What if it rains?',
     explorer: 'Explore the map',
+    registry: 'Drain Registry',
+    maintenance: 'Maintenance',
+    governance: 'Governance',
     report: 'Report an issue',
     review: 'Rain & Complaints',
     sources: 'About the data',
@@ -89,7 +92,7 @@ export const I18N = {
       { id: 'flood', label: 'Where does it flood?', layers: ['basin', 'flood_prone', 'vulnerable', 'primary_drains', 'rivers'], desc: 'Shows 40 recorded flood spots and 89 low at-risk spots along Vrishabhavati’s main storm drains.' },
       { id: 'lakes', label: 'Which lakes are lost?', layers: ['basin', 'lakes_existing', 'lakes_lost', 'wetlands'], desc: 'Compares 69 lakes alive today (blue) against 54 lost or built-over lake beds (brown, ~224 ha inside the valley).' },
       { id: 'blocked', label: 'Where are drains blocked?', layers: ['basin', 'bottlenecks', 'typology', 'primary_drains'], desc: 'Shows 285 field-audited blocked drain spots (stagnant water, solid waste, past flooding) and drain-side land use.' },
-      { id: 'drainsto', label: 'Where does rain here flow?', layers: ['basin', 'watersheds', 'rivers', 'primary_drains', 'subbasins'], desc: 'Tap any blue river line to trace uphill water entering and downstream path out, or tap anywhere on the map.' },
+      { id: 'drainsto', label: 'Where does rain here flow?', layers: ['basin', 'watersheds', 'rivers', 'drain_registry', 'primary_drains', 'subbasins'], desc: 'Tap any blue river line or drain segment to trace uphill flow entering and downstream path out, or tap anywhere on the map.' },
     ],
   },
   kn: {
@@ -97,6 +100,9 @@ export const I18N = {
     journey: 'ಕಣಿವೆ ಕಥೆ',
     cascade: 'ಮಳೆ ಬಂದರೆ?',
     explorer: 'ನಕ್ಷೆ ನೋಡಿ',
+    registry: 'ಕಾಲುವೆ ಪಟ್ಟಿ',
+    maintenance: 'ನಿರ್ವಹಣೆ',
+    governance: 'ಆಡಳಿತ ವರದಿ',
     report: 'ಸಮಸ್ಯೆ ವರದಿ ಮಾಡಿ',
     review: 'ಮಳೆ ಮತ್ತು ದೂರುಗಳು',
     sources: 'ಮಾಹಿತಿಯ ಬಗ್ಗೆ',
@@ -140,12 +146,21 @@ export const I18N = {
       wards: 'ಬೆಂಗಳೂರು ವಾರ್ಡ್‌ಗಳು (2025 ದೂರುಗಳು)',
       dem: 'ಭೂಪ್ರದೇಶ ನೆರಳು ಚಿತ್ರ (ದೃಶ್ಯಕ್ಕೆ ಮಾತ್ರ)',
       rivers: 'ಮುಖ್ಯ ನದಿ ಪಾತ್ರ',
+      drain_registry: 'ಕಾಲುವೆ ಜಾಲದ ಪಟ್ಟಿ',
+      rajakaluve_health: 'ರಾಜಕಾಲುವೆ ಆರೋಗ್ಯ ಸೂಚ್ಯಂಕ',
+      capacity_deficit: 'ಕಾಲುವೆ ಸಾಮರ್ಥ್ಯ ಕೊರತೆ',
+      buffer_pressure: 'ಬಫರ್ ಒತ್ತಡ',
+      connectivity_audit: 'ಸಂಪರ್ಕ ತಪಾಸಣೆ',
       primary_drains: 'ಮುಖ್ಯ ರಾಜಕಾಲುವೆಗಳು',
       secondary_drains: 'ಬೀದಿ ಕಾಲುವೆಗಳು',
+      missing_roadside_drains: 'ಕಾಲುವೆ ಇಲ್ಲದ ರಸ್ತೆಗಳು',
+      settlements: 'ನಗರ ವಸತಿ ಪ್ರದೇಶಗಳು',
       typology: 'ಕಾಲುವೆ ಅಂಚಿನಲ್ಲಿ ಏನಿದೆ',
       bottlenecks: 'ಕಾಲುವೆ ತಡೆಗಳು ಮತ್ತು ಹಿಂದಿನ ಪ್ರವಾಹ',
+      obstruction_candidates: 'ಅಡಚಣೆ ಶಂಕಿತ ಸ್ಥಳಗಳು',
       lakes_existing: 'ಇಂದಿಗೂ ಇರುವ ಕೆರೆಗಳು',
       lakes_lost: 'ಕಳೆದುಹೋದ / ಮುಚ್ಚಿದ ಕೆರೆಗಳು',
+      retention_candidates: 'ನೀರು ಹಿಡಿದಿಡುವ ಮತ್ತು ಮರುಪೂರಣ ಸ್ಥಳಗಳು',
       wetlands: 'ತೇವಭೂಮಿಗಳು',
       flood_prone: 'ಪ್ರವಾಹ ಪೀಡಿತ ತಾಣಗಳು',
       vulnerable: 'ತಗ್ಗು / ಅಪಾಯದ ಸ್ಥಳಗಳು',
@@ -158,7 +173,7 @@ export const I18N = {
       { id: 'flood', label: 'ಪ್ರವಾಹ ಎಲ್ಲಿ ಬರುತ್ತದೆ?', layers: ['basin', 'flood_prone', 'vulnerable', 'primary_drains', 'rivers'], desc: 'ವೃಷಭಾವತಿ ಮುಖ್ಯ ಕಾಲುವೆಗಳ ಪಕ್ಕದ 40 ಪ್ರವಾಹ ತಾಣಗಳು ಮತ್ತು 89 ತಗ್ಗು ಸ್ಥಳಗಳನ್ನು ತೋರಿಸುತ್ತದೆ.' },
       { id: 'lakes', label: 'ಯಾವ ಕೆರೆಗಳು ಕಳೆದುಹೋಗಿವೆ?', layers: ['basin', 'lakes_existing', 'lakes_lost', 'wetlands'], desc: '69 ಇರುವ ಕೆರೆಗಳು ಮತ್ತು 54 ಮುಚ್ಚಿದ / ಒತ್ತುವರಿ ಕೆರೆಗಳನ್ನು (~224 ಹೆಕ್ಟೇರ್) ತೋರಿಸುತ್ತದೆ.' },
       { id: 'blocked', label: 'ಕಾಲುವೆಗಳು ಎಲ್ಲಿ ತಡೆದಿವೆ?', layers: ['basin', 'bottlenecks', 'typology', 'primary_drains'], desc: '285 ಕಾಲುವೆ ತಡೆಗಳು ಮತ್ತು ಕಾಲುವೆ ಅಂಚಿನ ಕಟ್ಟಡಗಳ ವಿವರ ತೋರಿಸುತ್ತದೆ.' },
-      { id: 'drainsto', label: 'ನಮ್ಮ ಬೀದಿ ನೀರು ಎಲ್ಲಿಗೆ ಹರಿಯುತ್ತದೆ?', layers: ['basin', 'watersheds', 'rivers', 'primary_drains', 'subbasins'], desc: 'ನೀರಿನ ಹರಿವು ನೋಡಲು ನದಿ ಗೆರೆ ಅಥವಾ ನಕ್ಷೆಯ ಯಾವುದೇ ಸ್ಥಳ ಒತ್ತಿ.' },
+      { id: 'drainsto', label: 'ನಮ್ಮ ಬೀದಿ ನೀರು ಎಲ್ಲಿಗೆ ಹರಿಯುತ್ತದೆ?', layers: ['basin', 'watersheds', 'rivers', 'drain_registry', 'primary_drains', 'subbasins'], desc: 'ನೀರಿನ ಹರಿವು ನೋಡಲು ನದಿ ಅಥವಾ ಕಾಲುವೆ ಗೆರೆ ಒತ್ತಿ.' },
     ],
   },
 };
@@ -422,6 +437,36 @@ async function setView(v, keepDemo = false) {
         panel.querySelector('#lens-desc').textContent = l.desc;
       };
     });
+  } else if (v === 'registry') {
+    await api.setScene(['basin', 'wards', 'drain_registry', 'lakes_existing', 'lakes_lost'], { pitch: 0, bearing: 0 });
+    await renderRegistry(panel, {
+      map,
+      lang: state.lang,
+      onTraceDrain: traceDrainById,
+      onShowLayer: async lid => {
+        if (lid === 'rajakaluve_health') {
+          await api.setScene(['basin', 'rajakaluve_health', 'bottlenecks'], { pitch: 0, bearing: 0 });
+        } else if (lid === 'capacity_deficit') {
+          await api.setScene(['basin', 'capacity_deficit', 'bottlenecks'], { pitch: 0, bearing: 0 });
+        } else if (lid === 'connectivity_audit') {
+          await api.setScene(['basin', 'drain_registry', 'lakes_existing', 'connectivity_audit'], { pitch: 0, bearing: 0 });
+        } else if (lid === 'buffer_pressure') {
+          await api.setScene(['basin', 'buffer_pressure', 'lakes_existing', 'settlements'], { pitch: 0, bearing: 0 });
+        } else if (lid === 'obstruction_candidates') {
+          await api.setScene(['basin', 'drain_registry', 'obstruction_candidates', 'bottlenecks'], { pitch: 0, bearing: 0 });
+        } else if (lid === 'retention_candidates') {
+          await api.setScene(['basin', 'retention_candidates', 'capacity_deficit', 'lakes_lost'], { pitch: 0, bearing: 0 });
+        } else {
+          await api.setScene(['basin', 'wards', 'drain_registry', 'lakes_existing', 'lakes_lost'], { pitch: 0, bearing: 0 });
+        }
+      },
+    });
+  } else if (v === 'maintenance') {
+    await api.setScene(['basin', 'wards', 'drain_registry', 'bottlenecks'], { pitch: 0, bearing: 0 });
+    await renderMaintenance(panel, { map, lang: state.lang, onTraceDrain: traceDrainById });
+  } else if (v === 'governance') {
+    await api.setScene(['basin', 'retention_candidates', 'drain_registry', 'bottlenecks'], { pitch: 0, bearing: 0 });
+    await renderGovernance(panel, { map, lang: state.lang });
   } else if (v === 'report') {
     await api.setScene(['basin', 'wards', 'flood_prone', 'lakes_existing', 'lakes_lost', 'primary_drains'], { pitch: 0, bearing: 0 });
     reportHandle = await renderReport(panel, { map, loaded, lang: state.lang });
@@ -503,6 +548,22 @@ const SOURCE_CARDS = [
     use: 'Interactive map viewer.', url: 'https://maplibre.org' },
   { title: 'Chart.js', pub: 'Chart.js contributors', lic: 'MIT', year: 'v4.4.1', prov: 'Reference',
     use: 'Rain and complaint charts.', url: 'https://www.chartjs.org' },
+  { title: 'Stage 1 Drain Registry, Settlements & Missing Drains', pub: 'JalaDrishti pipeline (build_drain_registry.py)', lic: 'Derived / ODbl (when OSM fetched)', year: '2026', prov: 'Derived',
+    use: 'Unified primary/secondary drain DAG (unknown owners/inspections marked explicitly), WorldCover class-50 settlement clusters, and optional OSM roadside drain-gap candidates.', url: null },
+  { title: 'Stage 2 Rajakaluve Health Index, Connectivity Audit & Buffer Pressure', pub: 'JalaDrishti pipeline (build_drain_health.py)', lic: 'Derived', year: '2026', prov: 'Derived',
+    use: 'Equal-weight 0–1 health stress index (encroached edge share, bottlenecks/km, WorldCover built-up buffer share), orphan lakes/dead-end/broken-link audit, and multi-width buffer pressure (subject to legal challenge).', url: null },
+  { title: 'Stage 3 Drain Hydraulic Capacity & Rational Peak Demand', pub: 'JalaDrishti pipeline (build_drain_capacity.py)', lic: 'Modelled / Indicative placeholders', year: '2026', prov: 'Modelled',
+    use: 'Manning carrying capacity vs Rational method peak runoff per drain segment (with ±30% robust/possible variants, DEM slopes, and sewage-share penalty), feeding model.js mapped reach capacities. Indicative until cross-sections are surveyed.', url: null },
+  { title: 'Stage 4 Road-Drain Crossings & Obstruction Candidates', pub: 'JalaDrishti pipeline (build_obstructions.py)', lic: 'Derived / ODbL (OSM) + ESA WorldCover', year: '2026', prov: 'Derived',
+    use: 'OSM road-drain intersections classified as bridge, culvert, or "crossing, structure unknown", flagged near audited culverts (30 m), WorldCover built-up centrelines, or capacity-deficit drains. Inlet adequacy marked as an uncomputed data gap for field verification.', url: null },
+  { title: 'Stage 5 Maintenance Logs & Inspection Priority', pub: 'JalaDrishti web/js/maintenance.js + Jan–Jun 2025 BBMP grievances', lic: 'Derived + Client localStorage', year: '2025–2026', prov: 'Derived',
+    use: 'Offline maintenance logbook (desilting, waste removal, wall repair, vegetation) in browser localStorage with JSON/CSV export & import, combined with Jan–Jun 2025 water/drain/lake ward complaints, audit bottlenecks, model reach-blockage criticality, and pre/post-monsoon checklists.', url: null },
+  { title: 'Stage 6 Stormwater Retention & Recharge Candidates', pub: 'JalaDrishti pipeline (build_retention_candidates.py)', lic: 'Modelled / Indicative placeholders', year: '2026', prov: 'Modelled',
+    use: 'Lost lake beds, park polygons, and WorldCover open land (>= 0.25 ha, slope <= 5 deg, within 500 m of deficit/overflow drains), excluding built-up land and scored for detention/recharge/bioswale potential. Indicative until hydrogeology & water quality are tested.', url: null },
+  { title: 'Stage 7 Pipe vs Corridor Routing & Drain Interventions', pub: 'JalaDrishti web/js/model.js + web/js/plan.js', lic: 'Modelled / Indicative placeholders', year: '2026', prov: 'Modelled',
+    use: 'Manning roughness travel-time comparison (lined n = 0.015 pipe vs natural n = 0.035 corridor) and drain-level planner actions (desilting, width restoration, de-lining, buffer restoration, link reconnection, obstruction removal, retention sites).', url: null },
+  { title: 'Stage 8 Accountability Scorecard, Stormwater as a Resource & Governance Brief', pub: 'JalaDrishti web/js/governance.js', lic: 'Derived + Indicative placeholders', year: '2026', prov: 'Derived',
+    use: 'Per-sub-basin ownership, 12-month inspection, and mapping gap scorecard (showing unknown as unknown), stormwater-as-a-resource detention/recharge totals, and printable governance brief grounded strictly on computed numbers.', url: null },
   { title: 'Project field audits & BBMP 2025 records', pub: 'Provided by the project team', lic: 'Project dataset', year: '2024–2025', prov: 'Observed',
     use: 'Drain audit forms (form-1/2/3.csv), Jan–Jun 2025 BBMP complaint log (grievnace.csv), flood/lake KML maps, and visual terrain hillshade.', url: null },
 ];
@@ -530,12 +591,14 @@ const SOURCE_CARDS_KN = [
     use: 'ಮಳೆ ಮತ್ತು ದೂರುಗಳ ಗ್ರಾಫ್‌ಗಳು.', url: 'https://www.chartjs.org' },
   { title: 'ತಂಡದ ಕ್ಷೇತ್ರ ಸಮೀಕ್ಷೆ ಮತ್ತು BBMP 2025 ದೂರುಗಳು', pub: 'ಯೋಜನಾ ತಂಡದಿಂದ ಒದಗಿಸಲಾಗಿದೆ', year: '2024–2025', prov: 'Observed',
     use: 'ಕಾಲುವೆ ತಪಾಸಣಾ ಫಾರ್ಮ್‌ಗಳು, ಜನವರಿ–ಜೂನ್ 2025ರ ನಾಗರಿಕ ದೂರು ದಾಖಲೆಗಳು ಮತ್ತು ಪ್ರವಾಹ ತಾಣಗಳ ನಕ್ಷೆ.', url: null },
+  { title: 'ಹಂತ 1–8 ರಾಜಕಾಲುವೆ ಜಾಲ, ಸಾಮರ್ಥ್ಯ, ಅಡಚಣೆ, ನಿರ್ವಹಣೆ ಮತ್ತು ಆಡಳಿತ ವರದಿ', pub: 'JalaDrishti ವಿಶ್ಲೇಷಣಾ ಪೈಪ್‌ಲೈನ್', year: '2026', prov: 'Derived',
+    use: 'ಏಕೀಕೃತ ಕಾಲುವೆ ಪಟ್ಟಿ (ಹಂತ 1), ಆರೋಗ್ಯ/ಸಂಪರ್ಕ/ಬಫರ್ ತಪಾಸಣೆ (ಹಂತ 2), ಮ್ಯಾನಿಂಗ್ ಸಾಮರ್ಥ್ಯ (ಹಂತ 3), ರಸ್ತೆ ದಾಟು ಅಡಚಣೆಗಳು (ಹಂತ 4), ನಿರ್ವಹಣಾ ದಾಖಲೆಗಳು (ಹಂತ 5), ನೀರು ಹಿಡಿದಿಡುವ ಸ್ಥಳಗಳು (ಹಂತ 6), ಪೈಪ್/ಕಾರಿಡಾರ್ (ಹಂತ 7), ಹಾಗೂ ಉಪ-ಜಲಾನಯನ ಆಡಳಿತ ಕಾರ್ಡ್ (ಹಂತ 8).', url: null },
 ];
 
 async function renderSources() {
   const kn = state.lang === 'kn';
   const T = I18N[state.lang];
-  const v = await loadJSON('validation.json');
+  const [v, assump] = await Promise.all([loadJSON('validation.json'), loadJSON('assumptions.json')]);
   const rows = v ? (Array.isArray(v) ? v : (v.checks || [])) : null;
   const gv = v?.grievance_validation;
   const fmtSp = r => (r && r.rho != null ? `ρ = ${r.rho}, p = ${r.p_value} (n = ${r.n})` : `n = ${r?.n ?? 0}`);
@@ -590,8 +653,9 @@ async function renderSources() {
       <hr style="border:0;border-top:1px solid var(--line);margin:10px 0">
       <p class="muted"><b>Elevation note:</b> Visual terrain hillshade (<code>mod-foundation_DEM.tif</code>) is Reference / visual only. Elevation and slope use Copernicus GLO-30 (30 m).</p>
       ${rows ? `<div class="tbl-wrap"><table><tbody>${rows.map(r => `<tr><td><b>${esc(r.check ?? '')}</b></td><td>${esc(r.result ?? '')}</td></tr>`).join('')}</tbody></table></div>` : ''}
-      <p class="muted" style="margin-top:8px"><b>What is needed for exact flood depth forecasts:</b> Sub-hourly rain gauges across neighbourhoods, river water-level sensors, surveyed drain cross-sections, and mapped flood-water heights.</p>
+      <p class="muted" style="margin-top:8px"><b>What is needed for exact flood depth forecasts:</b> Sub-hourly rain gauges across neighbourhoods, river water-level sensors, surveyed drain cross-sections, kerb/grating inlet adequacy surveys, and mapped flood-water heights.</p>
     </div></details>
+    ${assump?.items?.length ? `<details id="sources-placeholders" style="margin-top:8px"><summary>Placeholder parameters (${assump.items.length} editable in Simulator / Registry)</summary><div class="tbl-wrap"><table><thead><tr><th>Parameter</th><th>Value</th><th>Unit</th></tr></thead><tbody>${assump.items.map(it => `<tr><td>${esc(it.name)} <span class="badge Placeholder">placeholder</span></td><td><b>${it.value}</b></td><td><small class="muted">${esc(it.unit)}</small></td></tr>`).join('')}</tbody></table></div></details>` : ''}
     <h3>${esc(T.creditsTitle || 'Dataset & Map Credits')}</h3>
     ${cardsHtml}`;
 }
@@ -667,6 +731,24 @@ function clearTrace() {
   for (const id of ['sel-ws', 'cascade-net', 'cascade-hops', 'trace-up', 'trace-down']) map.getSource(id)?.setData(EMPTY);
 }
 
+async function traceDrainById(id) {
+  const reg = await loadJSON('drain_registry.geojson'); if (!reg?.features?.length) return;
+  const topo = (traceDrainById.topo ??= buildTopology(reg));
+  if (!topo.byId.has(id)) return;
+  const p = topo.byId.get(id).properties;
+  const levels = upstreamLevels(topo, id), upIds = levels.flat(), down = downstreamIds(topo, id);
+  clearTrace();
+  map.getSource('trace-down').setData(lineFC(topo, down));
+  const upSrc = map.getSource('trace-up');
+  if (reduceMotion || levels.length < 2) upSrc.setData(lineFC(topo, upIds));
+  else {
+    let n = 0; const step = Math.max(1, Math.ceil(levels.length / 24));
+    traceTimer = setInterval(() => { n += step; upSrc.setData(lineFC(topo, levels.slice(0, n).flat())); if (n >= levels.length) clearInterval(traceTimer); }, 50);
+  }
+  const box = panel.querySelector('#detail');
+  if (box) box.innerHTML = drainTraceCard(p, { up: upIds.length, down: down.length }, state.lang);
+}
+
 async function traceReach(feature) {
   const rivers = await loadJSON('rivers.geojson'); if (!rivers) return;
   const topo = (traceReach.topo ??= buildTopology(rivers));
@@ -735,7 +817,7 @@ function renderNearest(ctx) {
 }
 
 function wireInteractions() {
-  map.on('click', e => {
+  map.on('click', async e => {
     if (state.view === 'journey') return;
     if (state.view === 'start' && startHandle) {
       startHandle.showResultFor(e.lngLat, { updateHash: true });
@@ -761,6 +843,13 @@ function wireInteractions() {
     const hit = hits[0], L = LAYER_BY_ID.get(hit.layer.id);
     const box = panel.querySelector('#detail') ?? panel;
     if (state.view === 'explorer' && L.id === 'rivers') return traceReach(hit);
+    if (state.view === 'explorer' && L.id === 'drain_registry') return traceDrainById(hit.properties.id);
+    if (state.view === 'explorer' && (L.id === 'primary_drains' || L.id === 'secondary_drains')) {
+      const reg = await loadJSON('drain_registry.geojson');
+      const dn = hit.properties?.drain_num;
+      const match = reg?.features?.find(f => dn && f.properties.drain_num === dn);
+      if (match) return traceDrainById(match.properties.id);
+    }
     if (state.view === 'explorer' && L.id === 'watersheds') return selectWatershed(hit, includeUp);
     clearTrace();
     box.innerHTML = featureCard({ ...L, name: layerLabel(L) }, hit.properties, ctx, state.lang);

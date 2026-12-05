@@ -30,9 +30,143 @@ export function mulberry32(seed = 42) {
   };
 }
 
-export function buildInterventionCatalogue(interventionsData, assumptionsJson = null) {
+export function retentionSiteToCandidate(f) {
+  const p = f?.properties || {};
+  const geom = f?.geometry;
+  let lat = Number(p.lat);
+  let lon = Number(p.lon);
+  if ((!Number.isFinite(lat) || !Number.isFinite(lon)) && geom?.coordinates) {
+    const ring = geom.type === 'Polygon' ? geom.coordinates[0] : geom.type === 'MultiPolygon' ? geom.coordinates[0]?.[0] : null;
+    if (ring?.length) {
+      lon = ring.reduce((s, c) => s + c[0], 0) / ring.length;
+      lat = ring.reduce((s, c) => s + c[1], 0) / ring.length;
+    }
+  }
+  return {
+    id: p.id,
+    type: p.intervention_type || 'retention_detention',
+    name: `${p.name || p.id} (${p.suggested_type || 'retention site'})`,
+    lat,
+    lon,
+    reach: p.reach_id,
+    subbasin: p.subbasin,
+    ward: p.ward || 'not in our data',
+    area_ha: Number(p.open_area_ha ?? p.area_ha ?? 0.5),
+    depth_m: Number(p.depth_m ?? 1.0),
+    storage_m3: Number(p.storage_m3 ?? 5000),
+    near_flood: 0,
+    near_vulnerable: 0,
+    prerequisite: null,
+  };
+}
+
+export const DRAIN_INTERVENTION_TYPES = new Set([
+  'bottleneck_clearing',
+  'encroachment_removal',
+  'drain_desilting',
+  'width_restoration',
+  'drain_delining',
+  'buffer_restoration',
+  'link_reconnection',
+  'obstruction_removal',
+]);
+
+export const RETENTION_INTERVENTION_TYPES = new Set([
+  'retention_detention',
+  'recharge_structure',
+  'bioswale_strip',
+]);
+
+export function buildDrainLevelCandidates(drainBundle = null, maxPerType = 25) {
+  if (!drainBundle) return [];
+  const capFeats = drainBundle.capacityFC?.features || [];
+  const capById = new Map(capFeats.map(f => [f.properties.id, f]));
+  const healthFeats = drainBundle.healthFC?.features || [];
+  const obsFeats = drainBundle.obstructionFC?.features || [];
+  const connJson = drainBundle.connectivityJson || {};
+  const out = [];
+
+  const ptOf = f => {
+    const g = f?.geometry;
+    if (!g?.coordinates) return { lat: 12.95, lon: 77.52 };
+    if (g.type === 'Point') return { lon: g.coordinates[0], lat: g.coordinates[1] };
+    const cs = g.type === 'LineString' ? g.coordinates : (g.coordinates[0] || []);
+    const mid = cs[Math.floor(cs.length / 2)] || [77.52, 12.95];
+    return { lon: mid[0], lat: mid[1] };
+  };
+
+  // 1. Segment desilting
+  const silted = [...capFeats]
+    .filter(f => f.properties.reach_id && ((f.properties.bottlenecks_high || 0) + (f.properties.bottlenecks_other || 0) > 0))
+    .sort((a, b) => (b.properties.deficit_ratio_90mm || 0) - (a.properties.deficit_ratio_90mm || 0))
+    .slice(0, maxPerType);
+  for (const f of silted) {
+    const p = f.properties;
+    const { lat, lon } = ptOf(f);
+    out.push({ id: `ddesilt_${p.id}`, type: 'drain_desilting', name: `Desilt ${p.id} · ${p.name}`, lat, lon, reach: p.reach_id, subbasin: p.subbasin, ward: p.ward });
+  }
+
+  // 2. Width restoration
+  const deficits = [...capFeats]
+    .filter(f => f.properties.reach_id && ['robust', 'possible'].includes(f.properties.deficit_label_90mm))
+    .sort((a, b) => (b.properties.deficit_ratio_90mm || 0) - (a.properties.deficit_ratio_90mm || 0))
+    .slice(0, maxPerType);
+  for (const f of deficits) {
+    const p = f.properties;
+    const { lat, lon } = ptOf(f);
+    out.push({ id: `dwidth_${p.id}`, type: 'width_restoration', name: `Restore width ${p.id} · ${p.name}`, lat, lon, reach: p.reach_id, subbasin: p.subbasin, ward: p.ward });
+  }
+
+  // 3. De-lining (natural bed/bank roughness n=0.035)
+  const lined = [...capFeats]
+    .filter(f => f.properties.reach_id && f.properties.lining_type !== 'natural')
+    .sort((a, b) => (b.properties.length_m || 0) - (a.properties.length_m || 0))
+    .slice(0, maxPerType);
+  for (const f of lined) {
+    const p = f.properties;
+    const { lat, lon } = ptOf(f);
+    out.push({ id: `ddeline_${p.id}`, type: 'drain_delining', name: `De-line ${p.id} · ${p.name}`, lat, lon, reach: p.reach_id, subbasin: p.subbasin, ward: p.ward });
+  }
+
+  // 4. Buffer restoration
+  const bufTargets = [...healthFeats]
+    .filter(f => capById.get(f.properties.id)?.properties?.reach_id && ((f.properties.built_up_share ?? f.properties.built_buffer_share ?? 0) >= 0.25 || (f.properties.encroached_share ?? 0) > 0))
+    .sort((a, b) => ((b.properties.stress_index ?? b.properties.health_index ?? 0) - (a.properties.stress_index ?? a.properties.health_index ?? 0)))
+    .slice(0, maxPerType);
+  for (const f of bufTargets) {
+    const p = f.properties;
+    const cp = capById.get(p.id).properties;
+    const { lat, lon } = ptOf(f);
+    out.push({ id: `dbuf_${p.id}`, type: 'buffer_restoration', name: `Restore buffer ${p.id} · ${p.name}`, lat, lon, reach: cp.reach_id, subbasin: cp.subbasin, ward: p.ward });
+  }
+
+  // 5. Reconnecting broken links / dead ends
+  const breaks = [...(connJson.examples?.broken_links || []), ...(connJson.examples?.dead_end_drains || [])].slice(0, maxPerType);
+  for (const b of breaks) {
+    const cf = capById.get(b.id);
+    const cp = cf?.properties;
+    if (!cp?.reach_id) continue;
+    const { lat, lon } = ptOf(cf);
+    out.push({ id: `dlink_${b.id}`, type: 'link_reconnection', name: `Reconnect ${b.id} (${b.issue_type || 'link break'})`, lat, lon, reach: cp.reach_id, subbasin: cp.subbasin, ward: cp.ward });
+  }
+
+  // 6. Obstruction removal (crossings & covered centrelines)
+  const obsSel = obsFeats.filter(f => f.properties.reach_id).slice(0, maxPerType);
+  for (const f of obsSel) {
+    const p = f.properties;
+    const [lon, lat] = f.geometry.coordinates;
+    out.push({ id: `dobs_${p.id}`, type: 'obstruction_removal', name: `Clear crossing ${p.id} · ${p.road_name}`, lat, lon, reach: p.reach_id, subbasin: p.subbasin, ward: p.ward });
+  }
+
+  return out;
+}
+
+export function buildInterventionCatalogue(interventionsData, assumptionsJson = null, retentionSitesFC = null, { maxRetentionSites = Infinity, drainBundle = null, maxPerDrainType = 25 } = {}) {
   const a = toAssumptionsMap(assumptionsJson);
-  const raw = interventionsData?.candidates || [];
+  const rawRet = (retentionSitesFC?.features || []).map(retentionSiteToCandidate).filter(c => c.id && c.reach);
+  const extraRaw = Number.isFinite(maxRetentionSites) ? rawRet.slice(0, maxRetentionSites) : rawRet;
+  const drainRaw = buildDrainLevelCandidates(drainBundle, maxPerDrainType);
+  const raw = [...(interventionsData?.candidates || []), ...extraRaw, ...drainRaw];
   return raw.map(c => {
     let cost = 0;
     let crew_type = 'desilting_crew';
@@ -45,6 +179,17 @@ export function buildInterventionCatalogue(interventionsData, assumptionsJson = 
       crew_type = 'lake_contractor';
       crew_days = round1(a.lake_crew_days_base + a.lake_crew_days_per_ha * ha);
       lead_time_days = Math.max(0, Math.round(a.lake_lead_days));
+    } else if (c.type === 'retention_detention' || c.type === 'recharge_structure' || c.type === 'bioswale_strip') {
+      const ha = Math.max(0.1, Number(c.area_ha) || 0.5);
+      cost = round2(a.retention_cost_base_lakh + a.retention_cost_per_ha_lakh * ha);
+      crew_type = c.type === 'retention_detention' ? 'lake_contractor' : 'civil_crew';
+      crew_days = round1(a.retention_crew_days_base + a.retention_crew_days_per_ha * ha);
+      lead_time_days = Math.max(0, Math.round(a.retention_lead_days));
+    } else if (c.type === 'drain_desilting' || c.type === 'width_restoration' || c.type === 'drain_delining' || c.type === 'buffer_restoration' || c.type === 'link_reconnection' || c.type === 'obstruction_removal') {
+      cost = round2(a.drain_intervention_cost_lakh);
+      crew_type = c.type === 'drain_desilting' ? 'desilting_crew' : c.type === 'buffer_restoration' ? 'enforcement_team' : 'civil_crew';
+      crew_days = round1(a.drain_intervention_crew_days);
+      lead_time_days = Math.max(0, Math.round(a.drain_intervention_lead_days));
     } else if (c.type === 'encroachment_removal') {
       const km = Math.max(0.05, Number(c.encroached_km) || 0.2);
       cost = round2(a.encroach_cost_base_lakh + a.encroach_cost_per_km_lakh * km);
@@ -94,6 +239,10 @@ export function normalizeConstraints(constraints = {}, assumptionsJson = null) {
     workDaysPerWeek: Math.min(7, Math.max(1, Number(constraints.workDaysPerWeek ?? a.default_work_days_per_week))),
     weatherLossPct: Math.min(90, Math.max(0, Number(constraints.weatherLossPct ?? a.default_weather_loss_pct))),
     priorityWeight: Math.max(0, Number(constraints.priorityWeight ?? a.default_priority_weight)),
+    sewageSharePct: constraints.sewageSharePct != null ? Math.max(0, Math.min(40, Number(constraints.sewageSharePct))) : a.sewage_share_pct,
+    drainCapacityData: constraints.drainCapacityData || null,
+    confirmedObstructionsByReach: constraints.confirmedObstructionsByReach || null,
+    corridorMode: constraints.corridorMode || null,
     subbasinSpread: Boolean(constraints.subbasinSpread),
     crews: {
       desilting_crew: Math.max(0, Math.round(Number(crewsIn.desilting_crew ?? a.default_crews_desilting))),
@@ -230,6 +379,10 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
     depthM: constraints.depthM,
     assumptions: assumptionsJson,
     encroachedReaches,
+    drainCapacityData: constraints.drainCapacityData,
+    sewageSharePct: constraints.sewageSharePct,
+    confirmedObstructionsByReach: constraints.confirmedObstructionsByReach,
+    corridorMode: constraints.corridorMode,
   };
 
   const baselineSim = runWaterBalance(casc, graph, simBaseArgs);
@@ -270,7 +423,7 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
 
   let curSim = runWaterBalance(casc, graph, {
     ...simBaseArgs,
-    ...aggregateInterventions(selected),
+    ...aggregateInterventions(selected, assumptionsJson),
   });
 
   // Track sub-basins for optional spread balance
@@ -305,12 +458,12 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
       const bCost = bundle.reduce((s, x) => s + x.cost, 0);
       if (bCost <= 0) continue;
 
-      const cacheKey = bundle.map(x => `${x.type}:${x.reach}:${x.area_ha || 0}:${x.severity || ''}`).join('|');
+      const cacheKey = bundle.map(x => `${x.type}:${x.reach}:${x.area_ha || 0}:${x.storage_m3 || 0}:${x.bonus_ml || 0}:${x.severity || ''}`).join('|');
       let trialSim = evalCache.get(cacheKey);
       if (!trialSim) {
         trialSim = runWaterBalance(casc, graph, {
           ...simBaseArgs,
-          ...aggregateInterventions([...selected, ...bundle]),
+          ...aggregateInterventions([...selected, ...bundle], assumptionsJson),
         });
         evalCache.set(cacheKey, trialSim);
       }
@@ -387,7 +540,7 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
     const sItem = finalSched.schedule[i];
     const prefixSim = runWaterBalance(casc, graph, {
       ...simBaseArgs,
-      ...aggregateInterventions(finalSched.schedule.slice(0, i + 1)),
+      ...aggregateInterventions(finalSched.schedule.slice(0, i + 1), assumptionsJson),
     });
     const stepSavedML = round2(prevSim.totalOverflowML - prefixSim.totalOverflowML);
     let maxDownInc = 0;
@@ -490,6 +643,24 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
   const afterOverflowML = round2(curSim.totalOverflowML);
   const overflowAvoidedML = round2(Math.max(0, baselineOverflowML - afterOverflowML));
 
+  let lakesML = 0;
+  let drainsML = 0;
+  let retentionML = 0;
+  for (const a of actions) {
+    if (a.type === 'lake_restoration') lakesML += Math.max(0, a.overflow_avoided_ML || 0);
+    else if (RETENTION_INTERVENTION_TYPES.has(a.type)) retentionML += Math.max(0, a.overflow_avoided_ML || 0);
+    else drainsML += Math.max(0, a.overflow_avoided_ML || 0);
+  }
+  const sumAttr = lakesML + drainsML + retentionML;
+  const avoidedShare = {
+    lakesML: round2(lakesML),
+    drainsML: round2(drainsML),
+    retentionML: round2(retentionML),
+    lakesPct: sumAttr > 0 ? round1((100 * lakesML) / sumAttr) : 0,
+    drainsPct: sumAttr > 0 ? round1((100 * drainsML) / sumAttr) : 0,
+    retentionPct: sumAttr > 0 ? round1((100 * retentionML) / sumAttr) : 0,
+  };
+
   return {
     constraints,
     baselineSim,
@@ -497,6 +668,7 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
     baselineOverflowML: round2(baselineOverflowML),
     afterOverflowML,
     overflowAvoidedML,
+    avoidedShare,
     totalCostLakh,
     budgetUtilisationPct: constraints.budgetLakh > 0 ? round1(100 * totalCostLakh / constraints.budgetLakh) : 0,
     actions,
@@ -519,6 +691,10 @@ export function runBaselines(casc, graph, catalogue, assumptionsJson, rawConstra
     depthM: constraints.depthM,
     assumptions: assumptionsJson,
     encroachedReaches,
+    drainCapacityData: constraints.drainCapacityData,
+    sewageSharePct: constraints.sewageSharePct,
+    confirmedObstructionsByReach: constraints.confirmedObstructionsByReach,
+    corridorMode: constraints.corridorMode,
   };
   const baseSim = runWaterBalance(casc, graph, simBaseArgs);
 
@@ -537,7 +713,7 @@ export function runBaselines(casc, graph, catalogue, assumptionsJson, rawConstra
       naiveCost += item.cost;
     }
   }
-  const naiveSim = runWaterBalance(casc, graph, { ...simBaseArgs, ...aggregateInterventions(naiveSel) });
+  const naiveSim = runWaterBalance(casc, graph, { ...simBaseArgs, ...aggregateInterventions(naiveSel, assumptionsJson) });
   const bottlenecksFirstAvoidedML = round2(Math.max(0, baseSim.totalOverflowML - naiveSim.totalOverflowML));
 
   // Baseline 2: Average of 200 deterministic seeded random feasible plans
@@ -585,7 +761,7 @@ export function runBaselines(casc, graph, catalogue, assumptionsJson, rawConstra
       cost += item.cost;
     }
 
-    const rSim = runWaterBalance(casc, graph, { ...simBaseArgs, ...aggregateInterventions(picked) });
+    const rSim = runWaterBalance(casc, graph, { ...simBaseArgs, ...aggregateInterventions(picked, assumptionsJson) });
     const saved = Math.max(0, baseSim.totalOverflowML - rSim.totalOverflowML);
     randSumML += saved;
     if (saved > randBestML) randBestML = saved;

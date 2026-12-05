@@ -206,6 +206,36 @@ export function buildCitizenContext({
   return fitContextUnderBudget(ctx);
 }
 
+export function buildGovernanceContext(brief) {
+  const f = brief?.findings || {};
+  const sc = brief?.scorecard || {};
+  const points = (brief?.recommended_actions || []).slice(0, 6).map(act => ({
+    id: `gov_${act.key}`,
+    reach_or_location: act.title,
+    ward: 'Vrishabhavati valley',
+    work_type: act.work_type || 'monitoring',
+    summary_fact: act.finding_link,
+    bottlenecks: f.maintenance_gaps?.audit_bottlenecks ?? 0,
+    lost_lake_ha: f.retention_potential?.open_area_ha ?? 0,
+    overflow_ml: f.retention_potential?.total_storage_ml_placeholder ?? 0,
+    data_confidence: 'audited',
+  }));
+  const ctx = {
+    scope: 'stormwater_governance_brief',
+    generated_at: brief?.generated_at || null,
+    subbasin_scorecard: (sc.rows || []).map(r => ({
+      subbasin: r.subbasin,
+      segments: r.segments,
+      length_km: r.length_km,
+      owner_assigned_pct: r.owner_assigned_pct,
+      inspected_12m_pct: r.inspected_12m_pct,
+    })),
+    findings: f,
+    problem_points: points,
+  };
+  return fitContextUnderBudget(ctx);
+}
+
 export async function requestAdvice({
   mode,
   context,

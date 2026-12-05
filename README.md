@@ -110,8 +110,28 @@ Requires `playwright` (with Chromium installed) and Node.js (`web/js/model.js`, 
 .\.venv\Scripts\python.exe tests\model_test.py
 .\.venv\Scripts\python.exe tests\plan_test.py
 .\.venv\Scripts\python.exe tests\advisor_test.py
+.\.venv\Scripts\python.exe tests\registry_test.py
+.\.venv\Scripts\python.exe tests\health_test.py
+.\.venv\Scripts\python.exe tests\capacity_test.py
 .\.venv\Scripts\python.exe tests\e2e.py
 ```
+
+---
+
+## Drain Registry, Health Index, Capacity & Buffer (Stages 1–3)
+
+Run:
+1. `.\.venv\Scripts\python.exe pipeline\build_drain_registry.py` -> generates:
+   - `web/data/drain_registry.geojson` — downhill DAG of primary & secondary drains (snapped within `drain_snap_tolerance_m` from `web/data/assumptions.json`), linked lake IDs, sub-basins, wards, explicit `"unknown - verify"` owners, `last_inspected: null`, and data confidence.
+   - `web/data/settlements.geojson` — WorldCover class-50 built-up clusters (`>= settlement_min_area_ha`) with ward and nearby flood/bottleneck exposure counts.
+   - `web/data/missing_roadside_drains.geojson` — optional OSM highway gaps (`> road_drain_gap_buffer_m` from mapped drains, tagged `"data gap, verify, not confirmed"` when `overpass-api.de` is reachable; skipped when offline).
+   - `docs/data_dictionary.md` — schema & placeholder parameter dictionary.
+2. `.\.venv\Scripts\python.exe pipeline\build_drain_health.py` -> generates Stage 2 layers in **Drain Registry**:
+   - `web/data/rajakaluve_health.geojson` — equal-weight `0–1` health stress index per segment (`encroached_share`, `bottlenecks_per_km`, `built_up_share` in `health_buffer_width_m`).
+   - `web/data/connectivity_audit.geojson` & `web/data/connectivity_audit.json` — orphan existing lakes, dead-end drains, and broken/cyclic links (counts + 5 clickable examples).
+   - `web/data/buffer_pressure.geojson` — multi-width (`15..100 m`) built-up exposure per drain segment (`Buffer rules are under legal challenge and may change.`).
+3. `.\.venv\Scripts\python.exe pipeline\build_drain_capacity.py` -> generates Stage 3 layer (`web/data/drain_capacity.geojson`):
+   - Peak stormwater demand via Rational formula (`Q = 0.00278 × C × i × A` with sub-basin nearest-drain WorldCover catchment accumulation) vs trapezoidal Manning capacity (`n` from Form-1/typology lining, Copernicus DEM slope with floor, bottleneck siltation penalty, and editable `0–40%` sewage share), plus `±30%` variants (`robust` vs `possible` deficit) feeding mapped reach capacities inside `web/js/model.js`.
 
 ---
 
@@ -143,24 +163,47 @@ Inside the **AQUA CASCADE** Simulator (`web/js/plan.js` backed by `web/js/model.
 
 ---
 
+## Rajakaluve & Drainage Network Suite (Stages 1–8)
+
+1. **Unified Drain Registry (`pipeline/build_drain_registry.py` -> `Drain Registry` view):** 251 downhill primary/secondary drain segments snapped into an acyclic DAG (`owner_agency = "unknown - verify"`, `last_inspected = null`), 41 ESA WorldCover built-up settlement clusters (`web/data/settlements.geojson`), optional OSM roadside gap candidates, unified Explorer click tracing, and CSV/GeoJSON export.
+2. **Health, Connectivity & Buffer Pressure (`pipeline/build_drain_health.py`):** Equal-weight `0–1` Rajakaluve Health Index (`encroached_share`, bottlenecks/km, WorldCover built-up buffer share), Connectivity Audit (`orphan_existing_lakes`, `dead_end_drains`, `broken_links`), and interactive Buffer Pressure slider (`50 m` placeholder; noting buffer rules are under legal challenge).
+3. **Carrying Capacity (`pipeline/build_drain_capacity.py` + `web/js/model.js`):** Copernicus 30 m DEM slopes + Rational peak flow (`0.00278 × C × i × A`) vs. Manning carrying capacity across `±30%` `robust`/`possible` variants and a `0–40%` sewage-share slider, feeding mapped reach capacities in `model.js` (indicative until cross-sections are surveyed).
+4. **Road-Drain Crossings & Verification Queue (`pipeline/build_obstructions.py`):** Intersects cached Overpass OSM roads (`data_raw/osm/osm_roads.json`) with drains (`crossing, structure unknown` when untagged), flags audited culvert proximity (`<= 30 m`), built-up centrelines, and capacity deficits, provides an offline `localStorage` verification queue (`Verified OK` / `Confirmed obstruction` -> optional model penalty) with JSON export/import, and lists **inlet adequacy** as an uncomputed checklist data gap.
+5. **Maintenance View (`web/js/maintenance.js`):** Offline `localStorage` logbook (`desilting`, `waste removal`, `wall repair`, `vegetation`; JSON & CSV export/import), Jan–Jun 2025 ward blockages + water/drain/lake complaints, deterministic Top-20 inspection priority (`downstream criticality × condition × reports × days since inspection`, unknown = max `730 d`), pre/post-monsoon checklists, and printable ward inspection sheets.
+6. **Retention & Recharge Sites (`pipeline/build_retention_candidates.py`):** Identifies 758 non-built open sites from lost lake beds, parks, and WorldCover grassland/bare/shrub polygons (`>= 0.25 ha`, `<= 5°` slope, `<= 500 m` from deficit/overflow drains), classifies ponds, recharge wells/trenches, and bioswales, applies mandatory clean-stormwater/water-quality/hydrogeological safety flags, and integrates as intervention types in `web/js/plan.js`.
+7. **Pipe vs. Corridor & Drain-Level Plan (`web/js/model.js` + `web/js/plan.js`):** Toggle between lined `Pipe` (`n = 0.015`) and vegetated `Corridor` (`n = 0.035`), comparing total overflow, downstream peak (`m³/s`), and arrival time (`h`) with strict mass conservation; adds drain-level planner actions and attributes avoided overflow share (`Lakes %` vs. `Drains %` vs. `Retention sites %`).
+8. **Governance, Accountability & Stormwater as a Resource (`web/js/governance.js` -> `Governance` view):** Per-sub-basin accountability scorecard (explicitly displaying `unknown` owners and missing 12-month inspections), Stormwater-as-a-Resource detention/recharge dashboard, printable Stormwater Governance Brief built strictly from computed numbers with six linked recommendations, and optional grounded AI summary via `advisor.js`.
+
+---
+
 ## Repository Structure
 
 ```text
 JalaDhrishti/
 ├── Vrishabhavati-main/      # Raw KML/KMZ, GeoJSON, GeoTIFF, CSV datasets + mod_extra/
-├── data_raw/                # Reference HydroSHEDS shapefiles and WorldPop raster
+├── data_raw/                # Reference HydroSHEDS shapefiles, WorldPop raster & OSM cache
 ├── pipeline/
-│   ├── common.py            # Vrishabhavati bounds, IDs, and JSON/GeoJSON helpers
-│   ├── build_vrishabhavati.py  # Offline builder generating all files in web/data/
-│   ├── requirements.txt     # Python dependencies
-│   └── run_all.sh           # Shell wrapper for build_vrishabhavati.py
+│   ├── common.py                 # Vrishabhavati bounds, IDs, and JSON/GeoJSON helpers
+│   ├── build_vrishabhavati.py    # Base builder for core web/data/ datasets & assumptions.json
+│   ├── build_drain_registry.py   # Stage 1 drain DAG, settlements & data dictionary builder
+│   ├── build_drain_health.py     # Stage 2 health index, connectivity & buffer pressure builder
+│   ├── build_drain_capacity.py   # Stage 3 Rational demand vs Manning capacity builder
+│   ├── build_obstructions.py     # Stage 4 road-drain crossings & covered centreline candidates
+│   ├── build_retention_candidates.py # Stage 6 retention & recharge site scorer
+│   ├── requirements.txt          # Python dependencies
+│   └── run_all.sh                # Shell wrapper for build_vrishabhavati.py
 ├── web/
 │   ├── index.html           # App shell and navigation views
-│   ├── css/app.css          # Styling (including @media print one-page plan)
-│   ├── js/                  # main.js, model.js, plan.js, data.js, layers.js, panels.js, story.js
+│   ├── css/app.css          # Styling (including @media print one-page plan & briefs)
+│   ├── js/                  # main.js, model.js, plan.js, maintenance.js, governance.js, advisor.js, panels.js, layers.js, story.js
 │   ├── img/                 # App logos and icons
 │   └── data/                # Generated GeoJSONs, interventions.json, assumptions.json, JSONs, PNGs
 ├── tests/
+│   ├── governance_test.py   # Stage 8 scorecard, resource metrics & governance brief tests
+│   ├── corridor_plan_test.py # Stage 7 mass balance, roughness travel time & drain interventions tests
+│   ├── retention_test.py    # Stage 6 retention/recharge candidate schema, formulas & plan integration tests
+│   ├── maintenance_test.py  # Stage 5 inspection priority determinism & maintenance logbook tests
+│   ├── obstruction_test.py  # Stage 4 crossing schema, gaps & confirmed-obstruction penalty tests
 │   ├── model_test.py        # Unit tests for web/js/model.js water-balance physics
 │   ├── plan_test.py         # Unit tests for web/js/plan.js optimiser & scheduler
 │   └── e2e.py               # Headless Chromium smoke test

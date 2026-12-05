@@ -236,6 +236,16 @@ with sync_playwright() as p:
           "plan: editable inputs and assumptions are visibly labelled placeholder")
     check("Binding constraint:" in ptxt and "Plan vs simple baselines:" in ptxt and "ML avoided" in ptxt,
           "plan: displays overflow avoided (ML), binding constraint, and baseline comparison")
+    check("Overflow avoided share:" in ptxt and "Lakes" in ptxt and "Drains" in ptxt and "Retention sites" in ptxt,
+          "stage7 plan: reports share of overflow avoided from lakes vs drains vs retention sites")
+    pc_txt = pg.inner_text("#c-pipe-corridor-card")
+    check("Pipe (lined n = 0.015)" in pc_txt and "Corridor (natural n = 0.035)" in pc_txt and "m³/s" in pc_txt,
+          "stage7 cascade: reports total overflow, downstream peak and arrival time for pipe vs corridor")
+    pg.select_option("#c-corridor-mode", "pipe")
+    pg.wait_for_function("document.querySelector('#c-pipe-corridor-card').innerText.includes('active: pipe')", timeout=5000)
+    check("active: pipe" in pg.inner_text("#c-pipe-corridor-card"),
+          "stage7 cascade: toggling treat rajakaluve as pipe updates active simulation mode")
+    pg.select_option("#c-corridor-mode", "corridor")
     check(pg.locator("#p-results .p-action-row").count() >= 5 and pg.locator("#p-sweep-chart").is_visible(),
           "plan: renders scheduled action list and 10-point budget sweep Chart.js canvas")
     with pg.expect_download() as dl_info:
@@ -329,6 +339,171 @@ with sync_playwright() as p:
     pg.click("#panel details >> nth=0 >> summary")
     check("Local waterlogging risk" in pg.inner_text("#panel") and "Did the local index validate? No" in pg.inner_text("#panel"),
           "about: researcher drawer preserves full validation honesty")
+    pg.click("#sources-placeholders summary")
+    check("Stage 1 Drain Registry" in pg.inner_text("#panel") and "Stage 8 Accountability Scorecard" in pg.inner_text("#panel") and "Drain endpoint snapping tolerance" in pg.inner_text("#panel"),
+          "about: lists Stage 1-8 registry datasets and editable placeholder parameters")
+
+    # Stage 1 Drain Registry view: search, filters, row click trace, CSV & GeoJSON export
+    pg.click("#nav button[data-view='registry']")
+    pg.wait_for_selector("#reg-table-wrap .reg-row", timeout=10000)
+    reg_txt = pg.inner_text("#panel")
+    check("unknown - verify" in reg_txt and "no record" in reg_txt and "mapped drain segments" in reg_txt,
+          "registry: displays segment counts and unknown owner / no-record inspection gaps")
+    total_rows = pg.locator("#reg-table-wrap .reg-row").count()
+    pg.select_option("#reg-cls", "primary")
+    prim_rows = pg.locator("#reg-table-wrap .reg-row").count()
+    check(0 < prim_rows <= total_rows, "registry: class filter narrows table rows")
+    pg.select_option("#reg-cls", "")
+    pg.click("#reg-table-wrap .reg-row >> nth=0")
+    pg.wait_for_function("jala.map.getSource('trace-down')._data.features.length >= 1", timeout=5000)
+    check(True, "registry: clicking segment row traces drain graph on map")
+    with pg.expect_download() as dl_csv:
+        pg.click("#reg-csv-btn")
+    check("owner_agency,last_inspected" in dl_csv.value.path().read_text(encoding="utf-8"),
+          "registry: CSV export contains required schema headers")
+    with pg.expect_download() as dl_gj:
+        pg.click("#reg-gj-btn")
+    check('"FeatureCollection"' in dl_gj.value.path().read_text(encoding="utf-8"),
+          "registry: GeoJSON export outputs valid FeatureCollection")
+
+    # Stage 2 & 3 sub-tabs inside Drain Registry: Health Index, Capacity Deficit, Connectivity, Buffer
+    pg.click("#reg-subtabs button[data-tab='health']")
+    pg.wait_for_selector("#reg-pane-health .h-row", timeout=5000)
+    htxt = pg.inner_text("#reg-pane-health")
+    check("Equal-weight average" in htxt and "/100" in htxt, "stage2 health: renders ranked Rajakaluve Health Index table")
+
+    pg.click("#reg-subtabs button[data-tab='capacity']")
+    pg.wait_for_selector("#reg-pane-capacity .cap-row", timeout=5000)
+    captxt = pg.inner_text("#reg-pane-capacity")
+    check("Indicative only until real cross-sections are surveyed" in captxt and "robust" in captxt,
+          "stage3 capacity: renders ranked deficit list, ±30% robust/possible labels, and indicative note")
+    pg.fill("#cap-sewage", "30")
+    pg.dispatch_event("#cap-sewage", "input")
+    check("30" == pg.inner_text("#cap-sewage-val").strip(), "stage3 capacity: sewage share slider updates UI")
+
+    pg.click("#reg-subtabs button[data-tab='conn']")
+    pg.wait_for_selector("#reg-pane-conn .conn-row", timeout=5000)
+    ctxt = pg.inner_text("#reg-pane-conn")
+    check("Orphan existing lakes" in ctxt and "Dead-end drains" in ctxt and "Broken / cyclic links" in ctxt,
+          "stage2 connectivity: renders counts and 5 examples per category")
+
+    pg.click("#reg-subtabs button[data-tab='buffer']")
+    pg.wait_for_selector("#buf-w-slider", timeout=5000)
+    btxt50 = pg.inner_text("#reg-pane-buffer")
+    check("under legal challenge and may change" in btxt50 and "50 m buffer" in btxt50,
+          "stage2 buffer: shows legal-challenge caveat and default 50 m placeholder stats")
+    pg.fill("#buf-w-slider", "100")
+    pg.dispatch_event("#buf-w-slider", "input")
+    check("100 m buffer" in pg.inner_text("#reg-pane-buffer"),
+          "stage2 buffer: live slider updates buffer width to 100 m")
+
+    pg.click("#reg-subtabs button[data-tab='retention']")
+    pg.wait_for_selector("#reg-pane-retention .ret-row", timeout=10000)
+    rttxt = pg.inner_text("#reg-pane-retention")
+    check("Stormwater as a resource" in rttxt and "clean stormwater" in rttxt.lower() and "hydrogeological check" in rttxt.lower(),
+          "stage6 retention: renders co-benefit line, safety flags, and scored candidates")
+
+    pg.click("#reg-subtabs button[data-tab='queue']")
+    pg.wait_for_selector("#reg-pane-queue .obs-row", timeout=10000)
+    qtxt = pg.inner_text("#reg-pane-queue")
+    check("crossing, structure unknown" in qtxt and "Inlet adequacy" in qtxt,
+          "stage4 queue: renders structure unknown label and uncomputed inlet adequacy data gap")
+    pg.select_option("#reg-pane-queue .obs-status-sel >> nth=0", "confirmed obstruction")
+    pg.fill("#reg-pane-queue .obs-note-inp >> nth=0", "Blocked masonry culvert verified")
+    pg.dispatch_event("#reg-pane-queue .obs-note-inp >> nth=0", "change")
+    pg.check("#obs-apply-toggle")
+    check("Blocked masonry culvert verified" in pg.evaluate("localStorage.getItem('jala_obs_queue_v1') || ''"),
+          "stage4 queue: status, note, and model toggle persist in localStorage")
+    with pg.expect_download() as dl_obs:
+        pg.click("#obs-export-btn")
+    obs_dl_txt = dl_obs.value.path().read_text(encoding="utf-8")
+    check("confirmed obstruction" in obs_dl_txt and "inlet adequacy" in obs_dl_txt,
+          "stage4 queue: JSON export preserves confirmed obstruction and checklist gaps")
+
+    # Stage 5 Maintenance view: Top 20 priority, offline logbook, Jan-Jun 2025 complaints, checklists & exports
+    pg.click("#nav button[data-view='maintenance']")
+    pg.wait_for_selector("#maint-top20-wrap .maint-p-row", timeout=10000)
+    mtxt = pg.inner_text("#panel")
+    check("251 / 251" in mtxt and "no inspection record" in mtxt and "Jan–Jun 2025" in mtxt,
+          "stage5 maintenance: shows missing inspection finding and Jan-Jun 2025 complaint period")
+    check(pg.locator("#maint-top20-wrap .maint-p-row").count() == 20,
+          "stage5 maintenance: renders Top 20 inspection priority ranking")
+    pg.fill("#maint-inspector", "E2E Ward AE")
+    pg.fill("#maint-before", "Silted bed")
+    pg.fill("#maint-after", "Cleared")
+    pg.click("#maint-save-btn")
+    pg.wait_for_function("document.querySelector('#maint-finding').innerText.includes('250 / 251')", timeout=5000)
+    check("E2E Ward AE" in pg.evaluate("localStorage.getItem('jala_maintenance_records_v1') || ''"),
+          "stage5 maintenance: saving record persists in localStorage and updates no-record count")
+    with pg.expect_download() as dl_mcsv:
+        pg.click("#maint-export-csv")
+    check("E2E Ward AE" in dl_mcsv.value.path().read_text(encoding="utf-8"),
+          "stage5 maintenance: CSV export includes logged maintenance record")
+    with pg.expect_download() as dl_mjson:
+        pg.click("#maint-export-json")
+    check("E2E Ward AE" in dl_mjson.value.path().read_text(encoding="utf-8"),
+          "stage5 maintenance: JSON export includes logged maintenance record")
+    check("Printable Ward Inspection Sheet" in pg.inner_text("#maint-ward-sheet"),
+          "stage5 maintenance: renders printable ward inspection sheet preview")
+
+    # Stage 8 Governance view: Accountability scorecard, Stormwater as a Resource, Governance brief & AI summary
+    pg.click("#nav button[data-view='governance']")
+    pg.wait_for_selector("#gov-scorecard table tr", timeout=10000)
+    sc_txt = pg.inner_text("#gov-scorecard")
+    res_txt = pg.inner_text("#gov-resource-panel")
+    br_txt = pg.inner_text("#gov-brief")
+    check("4121591230" in sc_txt and "4121591400" in sc_txt and "unknown" in sc_txt.lower(),
+          "stage8 scorecard: renders per-subbasin accountability table with explicit unknown fields")
+    check("8,687.9 ML" in res_txt and "26,063.3 ML/yr" in res_txt and "placeholder" in res_txt.lower(),
+          "stage8 resource: renders Stormwater as a Resource detention and indicative recharge totals")
+    check("Registry coverage" in br_txt and "Capacity deficits" in br_txt and "Obstruction candidates" in br_txt and "Crossing design standards" in br_txt and "Buffer enforcement" in br_txt,
+          "stage8 brief: renders computed governance findings and six linked recommended actions")
+    pg.route("**/advise*", lambda r: r.fulfill(
+        status=200,
+        content_type="application/json",
+        body=json.dumps({
+            "mode": "authority",
+            "language": "en",
+            "model": "gemini-mock-flash",
+            "advice": {
+                "summary_line": "251 segments lack assigned custodians and 758 sites hold 8,687.9 ML indicative storage.",
+                "items": [{
+                    "id": "gov_stormwater_as_resource",
+                    "reach_or_location": "Stormwater as a resource",
+                    "work_type": "lake_rejuvenation",
+                    "what_is_wrong": "758 sites offer 8,687.9 ML placeholder detention.",
+                    "why": "Off-channel detention eases downstream flood stress.",
+                    "urgency": "Medium",
+                    "expected_effect": "Reduces peak runoff.",
+                    "side_effects": "Verify quality first.",
+                    "dependencies": "Hydrogeology check",
+                    "effort_tier": "medium",
+                }],
+            },
+        }),
+    ))
+    pg.click("#gov-ai-btn")
+    pg.wait_for_selector("#gov-ai-box li", timeout=5000)
+    check("AI-generated from computed governance numbers" in pg.inner_text("#gov-ai-box"),
+          "stage8 brief ai: synthesises grounded AI governance summary from computed numbers")
+    pg.unroute("**/advise*")
+
+    # Explorer drain-graph click tracing on unified drain DAG
+    pg.click("#nav button[data-view='explorer']")
+    pg.wait_for_selector(".lens-btn[data-lens='drainsto']", timeout=5000)
+    pg.click(".lens-btn[data-lens='drainsto']")
+    reg_f = json.loads((DATA_DIR / "drain_registry.geojson").read_text(encoding="utf-8"))["features"]
+    linked_f = next(f for f in reg_f if f["properties"].get("downstream_id") and len(f["properties"].get("upstream_ids", [])) > 0)
+    lcs = linked_f["geometry"]["coordinates"]
+    lpt = lcs[len(lcs) // 2]
+    pg.evaluate("(p) => jala.map.jumpTo({center: p, zoom: 14})", lpt)
+    pg.wait_for_function("jala.map.loaded()", timeout=10000)
+    lxy = pg.evaluate("(p) => { const q = jala.map.project(p); return [q.x, q.y]; }", lpt)
+    lbox = pg.locator("#map").bounding_box()
+    pg.mouse.click(lbox["x"] + lxy[0], lbox["y"] + lxy[1])
+    pg.wait_for_selector("#detail .stopcard", timeout=5000)
+    check(pg.evaluate("jala.map.getSource('trace-up')._data.features.length > 0 && jala.map.getSource('trace-down')._data.features.length > 0"),
+          "explorer: drain click traces upstream and downstream on unified drain DAG")
 
     # Mobile 360x640 check: Bug #2 result card visible without manual scroll + no tip overlap + zero overflow
     mpg = b.new_page(viewport={"width": 360, "height": 640})

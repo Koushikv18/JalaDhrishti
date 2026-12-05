@@ -1,12 +1,19 @@
 // Shared UI panels: Start here, Rain & Complaints, plain feature cards, and What-if-it-rains simulator.
 import { loadJSON, esc, fmt, pl, normWardName, stripWardNum, ptInGeom, minDistKm, interiorPoint, fuzzyMatchScore, nearestFeature } from './data.js';
-import { scsRunoffMm, buildCascadeGraph, simulateCascade, aggregateInterventions } from './model.js';
+import { scsRunoffMm, buildCascadeGraph, simulateCascade, aggregateInterventions, evaluateDrainDeficits, comparePipeVsCorridor } from './model.js';
 import {
   buildInterventionCatalogue, optimisePlan, runBaselines, runBudgetSweep,
   planToCsv, CREW_TYPES, CREW_LABELS,
 } from './plan.js';
-import { buildAuthorityContext, buildCitizenContext, requestAdvice } from './advisor.js';
+import { buildAuthorityContext, buildCitizenContext, buildGovernanceContext, requestAdvice } from './advisor.js';
 import { buildOfflineFallback } from './advisor_fallback.js';
+import { buildGovernanceBrief } from './governance.js';
+import {
+  MAINTENANCE_TYPES, MONSOON_PHASES, MONSOON_CHECKLIST_TEMPLATES,
+  loadMaintenanceRecords, saveMaintenanceRecords, normalizeMaintenanceRecord,
+  maintenanceRecordsToCsv, parseMaintenanceImport, buildWardReportedBlockages,
+  computeReachCriticalityMap, computeInspectionPriority, normWardKey,
+} from './maintenance.js';
 
 export { scsRunoffMm, buildCascadeGraph, simulateCascade };
 
@@ -950,12 +957,17 @@ async function fetchForecast() {
 
 export async function renderCascade(el, map, lang = 'en') {
   const kn = lang === 'kn';
-  const [casc, rivers, wardsFC, interventionsData, rawAssumptions] = await Promise.all([
+  const [casc, rivers, wardsFC, interventionsData, rawAssumptions, drainCapData, obsCandData, retCandData, drainHealthData, connAuditData] = await Promise.all([
     loadJSON('cascade.json'),
     loadJSON('rivers.geojson'),
     loadJSON('wards.geojson'),
     loadJSON('interventions.json'),
     loadJSON('assumptions.json'),
+    loadJSON('drain_capacity.geojson'),
+    loadJSON('obstruction_candidates.geojson'),
+    loadJSON('retention_candidates.geojson'),
+    loadJSON('rajakaluve_health.geojson'),
+    loadJSON('connectivity_audit.json'),
   ]);
   if (!casc?.nodes?.length || !rivers?.features?.length) {
     el.innerHTML = `<div class="notice">${kn ? 'ಮಳೆ ಪರೀಕ್ಷೆ ಮಾಹಿತಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.' : 'Simulation data is not available right now. Check your connection and reload.'}</div>`;
@@ -1061,6 +1073,16 @@ export async function renderCascade(el, map, lang = 'en') {
         <label><span>Lake contractors <span class="badge Placeholder">placeholder</span></span><input id="p-crew-lake_contractor" type="number" min="0" max="20" step="1" value="${aVal('default_crews_lake', 2)}"></label>
         <label><span>Vulnerable / flood weight</span><input id="p-priority" type="number" min="0" max="10" step="0.5" value="${initPriority}"></label>
         <label style="justify-content:flex-end"><span>Sub-basin balance</span><span><input id="p-spread" type="checkbox" style="width:auto;vertical-align:middle"> Spread Upper/Lower</span></label>
+        <label style="grid-column:1/-1"><span>Sewage share of drain capacity: <b id="c-sewage-val">${Math.round(aVal('sewage_share_pct', 0))}</b>% <span class="badge Placeholder">placeholder</span></span><input id="c-sewage" type="range" min="0" max="40" step="5" value="${Math.round(aVal('sewage_share_pct', 0))}"></label>
+        <label style="grid-column:1/-1"><span>Treat rajakaluve as <span class="badge Placeholder">placeholder</span></span>
+          <select id="c-corridor-mode">
+            <option value="corridor" selected>Corridor (natural vegetated channel, n = 0.035)</option>
+            <option value="pipe">Pipe (concrete-lined culvert/channel, n = 0.015)</option>
+          </select>
+        </label>
+        <label style="grid-column:1/-1;flex-direction:row;align-items:center;gap:8px"><input id="c-obs-toggle" type="checkbox" ${loadObsQueueState().applyToModel ? 'checked' : ''} style="width:auto"> <span>Apply confirmed field obstructions as capacity penalty (<b id="c-obs-count">0</b> confirmed) <span class="badge Placeholder">placeholder</span></span></label>
+        <label style="grid-column:1/-1;flex-direction:row;align-items:center;gap:8px"><input id="c-ret-include" type="checkbox" checked style="width:auto"> <span>Include Retention &amp; Recharge candidate sites in Plan Generator <span class="badge Placeholder">placeholder</span></span></label>
+        <label style="grid-column:1/-1;flex-direction:row;align-items:center;gap:8px"><input id="c-drain-iv-include" type="checkbox" checked style="width:auto"> <span>Include drain-level interventions (desilt, widen, de-line, buffer, reconnect, obstruction) <span class="badge Placeholder">placeholder</span></span></label>
       </div>
       <div class="row no-print" style="flex-wrap:wrap;gap:6px;margin:8px 0">
         <button id="p-run-btn" type="button" class="btn">Generate / Update Plan</button>
@@ -1176,7 +1198,10 @@ export async function renderCascade(el, map, lang = 'en') {
 
   const renderOverridesEditor = () => {
     const body = el.querySelector('#p-overrides-body');
-    const allCat = buildInterventionCatalogue(interventionsData, assumptionsState);
+    const includeRet = Boolean(el.querySelector('#c-ret-include')?.checked);
+    const includeDrainIv = Boolean(el.querySelector('#c-drain-iv-include')?.checked);
+    const drainBundle = includeDrainIv ? { capacityFC: drainCapData, healthFC: drainHealthData, connectivityJson: connAuditData, obstructionFC: obsCandData } : null;
+    const allCat = buildInterventionCatalogue(interventionsData, assumptionsState, includeRet ? retCandData : null, { maxRetentionSites: 120, drainBundle, maxPerDrainType: 15 });
     el.querySelector('#p-ovr-count').textContent = pinnedIds.size + excludedIds.size;
     const q = overrideFilter.trim().toLowerCase();
     const list = allCat
@@ -1240,6 +1265,13 @@ export async function renderCascade(el, map, lang = 'en') {
       workDaysPerWeek: Math.min(7, Math.max(1, +el.querySelector('#p-workdays').value || 6)),
       weatherLossPct: Math.min(80, Math.max(0, +el.querySelector('#p-weather').value || 0)),
       priorityWeight: Math.max(0, +el.querySelector('#p-priority').value || 0),
+      sewageSharePct: Math.max(0, Math.min(40, +el.querySelector('#c-sewage').value || 0)),
+      drainCapacityData: drainCapData || null,
+      corridorMode: el.querySelector('#c-corridor-mode')?.value || 'corridor',
+      confirmedObstructionsByReach: confirmedObstructionsByReach(obsCandData, {
+        ...loadObsQueueState(),
+        applyToModel: Boolean(el.querySelector('#c-obs-toggle')?.checked),
+      }),
       subbasinSpread: el.querySelector('#p-spread').checked,
       crews: Object.fromEntries(CREW_TYPES.map(ct => [ct, Math.max(0, +el.querySelector(`#p-crew-${ct}`).value || 0)])),
       pinnedIds,
@@ -1302,6 +1334,7 @@ export async function renderCascade(el, map, lang = 'en') {
         <b>Plan vs simple baselines:</b> Optimiser avoids <b>${fmt(optML, 1)} ML</b> vs
         "Most bottlenecks first" (<b>${fmt(baselines.bottlenecksFirstAvoidedML, 1)} ML</b>${pctVsBot != null ? `, <b>${pctVsBot >= 0 ? '+' : ''}${pctVsBot}%</b>` : ''}) and
         avg of ${baselines.randomRuns} random feasible plans (seed ${baselines.seed}: <b>${fmt(baselines.randomMeanAvoidedML, 1)} ML</b>${pctVsRand != null ? `, <b>${pctVsRand >= 0 ? '+' : ''}${pctVsRand}%</b>` : ''}).
+        <div id="p-avoided-share" style="margin-top:4px"><b>Overflow avoided share:</b> Lakes <b>${plan.avoidedShare?.lakesPct ?? 0}%</b> (${fmt(plan.avoidedShare?.lakesML ?? 0, 1)} ML) · Drains <b>${plan.avoidedShare?.drainsPct ?? 0}%</b> (${fmt(plan.avoidedShare?.drainsML ?? 0, 1)} ML) · Retention sites <b>${plan.avoidedShare?.retentionPct ?? 0}%</b> (${fmt(plan.avoidedShare?.retentionML ?? 0, 1)} ML)</div>
       </div>
       <h4>Selected Plan Actions (${plan.actions.length})</h4>
       ${plan.actions.length ? `<div style="max-height:220px;overflow:auto">
@@ -1371,7 +1404,10 @@ export async function renderCascade(el, map, lang = 'en') {
     }
     if (activateMap) planMapActive = true;
     const constraints = readConstraints();
-    const cat = buildInterventionCatalogue(interventionsData, assumptionsState);
+    const includeRet = Boolean(el.querySelector('#c-ret-include')?.checked);
+    const includeDrainIv = Boolean(el.querySelector('#c-drain-iv-include')?.checked);
+    const drainBundle = includeDrainIv ? { capacityFC: drainCapData, healthFC: drainHealthData, connectivityJson: connAuditData, obstructionFC: obsCandData } : null;
+    const cat = buildInterventionCatalogue(interventionsData, assumptionsState, includeRet ? retCandData : null, { maxRetentionSites: 120, drainBundle, maxPerDrainType: 15 });
     lastPlan = optimisePlan(casc, graph, cat, assumptionsState, constraints);
     lastBaselines = runBaselines(casc, graph, cat, assumptionsState, constraints, { randomRuns: 200, seed: 42 });
     lastSweep = runBudgetSweep(casc, graph, cat, assumptionsState, constraints, 10);
@@ -1397,8 +1433,28 @@ export async function renderCascade(el, map, lang = 'en') {
       ? `ಕಣಿವೆಯೊಳಗಿನ ${fmt(lostHa, 1)} ಹೆಕ್ಟೇರ್ × ${depth.toFixed(1)} ಮೀ ಆಳ (ಅಂಚು ಸೇರಿಸಿ ${blBuf.toFixed(2)} ಶತಕೋಟಿ ಲೀ.).`
       : `${fmt(lostHa, 1)} ha inside the valley × ${depth.toFixed(1)} m depth (${blBuf.toFixed(2)} billion litres including valley edge).`;
 
-    const simOptsBase = { rainMm: rain, blockId, depthM: depth, assumptions: assumptionsState, encroachedReaches };
-    const refNormal = simulateCascade(casc, graph, { rainMm: 40, blockId: null, depthM: depth, assumptions: assumptionsState, encroachedReaches });
+    const sewPct = Math.max(0, Math.min(40, +el.querySelector('#c-sewage').value || 0));
+    el.querySelector('#c-sewage-val').textContent = sewPct;
+    const obsStateNow = loadObsQueueState();
+    const applyObsNow = Boolean(el.querySelector('#c-obs-toggle')?.checked);
+    const confirmedMap = confirmedObstructionsByReach(obsCandData, { ...obsStateNow, applyToModel: applyObsNow });
+    const confirmedCnt = Object.values(obsStateNow.statuses || {}).filter(s => s === 'confirmed obstruction').length;
+    const obsCountEl = el.querySelector('#c-obs-count');
+    if (obsCountEl) obsCountEl.textContent = confirmedCnt;
+    const corridorMode = el.querySelector('#c-corridor-mode')?.value || 'corridor';
+    const simOptsBase = {
+      rainMm: rain,
+      blockId,
+      depthM: depth,
+      assumptions: assumptionsState,
+      encroachedReaches,
+      drainCapacityData: drainCapData || null,
+      sewageSharePct: sewPct,
+      corridorMode,
+      confirmedObstructionsByReach: confirmedMap,
+    };
+    const pipeVsCorr = comparePipeVsCorridor(casc, graph, simOptsBase);
+    const refNormal = simulateCascade(casc, graph, { rainMm: 40, blockId: null, depthM: depth, assumptions: assumptionsState, encroachedReaches, drainCapacityData: drainCapData || null, sewageSharePct: sewPct });
     const baseSim = simulateCascade(casc, graph, simOptsBase);
 
     const restoredIds = new Set(), clearedIds = new Set(), desiltedIds = new Set();
@@ -1491,6 +1547,13 @@ export async function renderCascade(el, map, lang = 'en') {
       <div class="kpis">
         <div class="kpi"><b>${fmt(totalLocalML, 0)} ${kn ? 'ಮಿಲಿಯನ್ ಲೀ.' : 'million litres'}</b><span>${kn ? 'ಒಟ್ಟು ಮಳೆ ನೀರು' : 'total rain falling into drains'}</span></div>
         <div class="kpi"><b>${high.length} / ${casc.nodes.length}</b><span>${kn ? 'ಹೆಚ್ಚು ಅಪಾಯದ ಭಾಗಗಳು' : `${pl(high.length, 'stretch', 'stretches')} at High risk`}</span></div>
+      </div>
+      <div id="c-pipe-corridor-card" class="notice" style="padding:8px 10px;margin:6px 0">
+        <b>Pipe vs. Corridor routing (active: <code>${esc(corridorMode)}</code>):</b>
+        <div class="tbl-wrap" style="margin-top:4px"><table><thead><tr><th>Mode (Manning n placeholder)</th><th>Total Overflow</th><th>Downstream Peak</th><th>Arrival Time</th></tr></thead><tbody>
+          <tr style="${corridorMode === 'pipe' ? 'font-weight:700' : ''}"><td>Pipe (lined n = ${aVal('manning_n_lined', 0.015)})</td><td>${fmt(pipeVsCorr.pipe.totalOverflowML, 1)} ML</td><td>${fmt(pipeVsCorr.pipe.downstreamPeakM3s, 1)} m³/s</td><td>${pipeVsCorr.pipe.arrivalTimeHours} h</td></tr>
+          <tr style="${corridorMode === 'corridor' ? 'font-weight:700' : ''}"><td>Corridor (natural n = ${aVal('manning_n_natural', 0.035)})</td><td>${fmt(pipeVsCorr.corridor.totalOverflowML, 1)} ML</td><td>${fmt(pipeVsCorr.corridor.downstreamPeakM3s, 1)} m³/s</td><td>${pipeVsCorr.corridor.arrivalTimeHours} h</td></tr>
+        </tbody></table></div>
       </div>
       ${activeFixes.size ? `<div class="why-box">
         ${kn
@@ -1697,8 +1760,16 @@ export async function renderCascade(el, map, lang = 'en') {
     URL.revokeObjectURL(a.href);
   };
   el.querySelector('#p-print-btn').onclick = () => window.print();
-  el.querySelectorAll('#c-plan-panel .plan-grid input').forEach(inp => {
-    inp.onchange = () => runPlan({ activateMap: true });
+  el.querySelectorAll('#c-plan-panel .plan-grid input, #c-plan-panel .plan-grid select').forEach(inp => {
+    inp.onchange = () => {
+      if (inp.id === 'c-obs-toggle') {
+        const curObs = loadObsQueueState();
+        curObs.applyToModel = Boolean(inp.checked);
+        saveObsQueueState(curObs);
+      }
+      if (inp.id === 'c-sewage' || inp.id === 'c-obs-toggle' || inp.id === 'c-corridor-mode') run();
+      runPlan({ activateMap: true });
+    };
   });
 
   run();
@@ -1864,5 +1935,1240 @@ export async function renderReport(el, { map, loaded, lang = 'en' } = {}) {
       };
       renderLocBox();
     },
+  };
+}
+
+export function drainTraceCard(p, counts, lang = 'en') {
+  const kn = lang === 'kn';
+  const lakes = (p.connected_lake_ids || []).length ? `${p.connected_lake_ids.length} lake(s)` : 'no record';
+  const upCnt = Math.max(0, (counts?.up ?? 1) - 1);
+  const dnCnt = Math.max(0, (counts?.down ?? 1) - 1);
+  return `<div class="stopcard" style="min-height:0">
+    <h3>${esc(p.name || p.id)}</h3>
+    <p style="margin:4px 0">
+      <span class="badge Derived">${esc(p.class)}</span>
+      <span class="badge ${p.data_confidence === 'low' ? 'Estimated' : 'Observed'}">${esc(p.data_confidence || 'medium')} confidence</span>
+    </p>
+    <p style="margin:6px 0">${kn
+      ? `<b>${upCnt}</b> ಮೇಲ್ಭಾಗದ ಕಾಲುವೆಗಳು ಇಲ್ಲಿಗೆ ಬರುತ್ತವೆ · <b>${dnCnt}</b> ಕೆಳಭಾಗದ ಸಂಪರ್ಕಗಳು.`
+      : `<b>${upCnt}</b> upstream segment(s) drain into this segment, continuing down through <b>${dnCnt}</b> downstream segment(s).`}</p>
+    <p class="muted" style="margin:4px 0">ID: <code>${esc(p.id)}</code> · Length: <b>${fmt(p.length_m, 0)} m</b> · Connected lakes: <b>${esc(lakes)}</b></p>
+    <p class="muted" style="margin:4px 0">Owner agency: <b>${esc(p.owner_agency || 'unknown - verify')}</b> · Last inspected: <b>${p.last_inspected ? esc(p.last_inspected) : 'no record'}</b></p>
+    <p class="muted" style="margin:4px 0">Source: ${esc(p.source || 'not in our data')}${p.ward ? ` · Ward: ${esc(p.ward)}` : ''}</p>
+  </div>`;
+}
+
+const OBS_QUEUE_KEY = 'jala_obs_queue_v1';
+
+export function loadObsQueueState() {
+  try {
+    const raw = localStorage.getItem(OBS_QUEUE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        statuses: (parsed && typeof parsed.statuses === 'object' && parsed.statuses) ? parsed.statuses : {},
+        notes: (parsed && typeof parsed.notes === 'object' && parsed.notes) ? parsed.notes : {},
+        applyToModel: Boolean(parsed?.applyToModel),
+      };
+    }
+  } catch { /* ignore storage errors */ }
+  return { statuses: {}, notes: {}, applyToModel: false };
+}
+
+export function saveObsQueueState(state) {
+  try {
+    localStorage.setItem(OBS_QUEUE_KEY, JSON.stringify({
+      statuses: state?.statuses || {},
+      notes: state?.notes || {},
+      applyToModel: Boolean(state?.applyToModel),
+    }));
+  } catch { /* ignore storage errors */ }
+}
+
+export function confirmedObstructionsByReach(obsFC, queueState) {
+  const counts = {};
+  if (!obsFC?.features?.length || !queueState?.applyToModel) return counts;
+  const statuses = queueState.statuses || {};
+  for (const f of obsFC.features) {
+    const p = f.properties || {};
+    const st = statuses[p.id] || p.status || 'needs field verification';
+    if (st === 'confirmed obstruction' && p.reach_id != null) {
+      const rk = String(p.reach_id);
+      counts[rk] = (counts[rk] || 0) + 1;
+    }
+  }
+  return counts;
+}
+
+export async function renderRegistry(el, { map, lang = 'en', onTraceDrain, onShowLayer } = {}) {
+  const kn = lang === 'kn';
+  const [reg, miss, settles, assump, healthFC, connJson, bufFC, capFC, obsFC, retFC] = await Promise.all([
+    loadJSON('drain_registry.geojson'),
+    loadJSON('missing_roadside_drains.geojson'),
+    loadJSON('settlements.geojson'),
+    loadJSON('assumptions.json'),
+    loadJSON('rajakaluve_health.geojson'),
+    loadJSON('connectivity_audit.json'),
+    loadJSON('buffer_pressure.geojson'),
+    loadJSON('drain_capacity.geojson'),
+    loadJSON('obstruction_candidates.geojson'),
+    loadJSON('retention_candidates.geojson'),
+  ]);
+  if (!reg?.features?.length) {
+    el.innerHTML = '<div class="notice">Drain registry not built yet. Run <code>python pipeline/build_drain_registry.py</code>.</div>';
+    return;
+  }
+
+  const feats = reg.features;
+  const subList = [...new Set(feats.map(f => f.properties.subbasin).filter(Boolean))].sort();
+  const linkedCnt = feats.filter(f => f.properties.downstream_id != null).length;
+  const noOwnerCnt = feats.filter(f => !f.properties.owner_agency || f.properties.owner_agency.includes('unknown')).length;
+  const noInspCnt = feats.filter(f => f.properties.last_inspected == null).length;
+  const regPlaceholders = (assump?.items || []).filter(i => ['registry', 'health', 'capacity', 'obstructions', 'retention'].includes(i.category));
+  const defBufW = Number(assump?.items?.find(i => i.id === 'buffer_pressure_width_m')?.value ?? 50);
+
+  el.innerHTML = `<h2>${kn ? 'ಕಾಲುವೆ ಜಾಲದ ಪಟ್ಟಿ (Registry)' : 'Drain Registry & Hydraulic Audit'}</h2>
+    <div class="what-box">
+      <b>${kn ? 'ಪೂರ್ಣ ಕಾಲುವೆ ನೋಂದಣಿ:' : 'Unified storm-drain network & carrying capacity'}</b>
+      <p style="margin:4px 0 0">${kn
+        ? 'ಎಲ್ಲಾ ಪ್ರಾಥಮಿಕ ಮತ್ತು ದ್ವಿತೀಯ ಕಾಲುವೆಗಳ ಸಂಪರ್ಕ ಪಟ್ಟಿ, ಆರೋಗ್ಯ ಸೂಚ್ಯಂಕ, ಸಾಮರ್ಥ್ಯ ಕೊರತೆ, ಸಂಪರ್ಕ ತಪಾಸಣೆ ಮತ್ತು ಬಫರ್ ಒತ್ತಡ.'
+        : 'Browse the downhill drain DAG, inspect health stress & Manning capacity deficits, review connectivity breaks, and test buffer pressure widths.'}</p>
+    </div>
+    <div class="row no-print" style="flex-wrap:wrap;gap:6px;margin:8px 0" id="reg-subtabs">
+      <button type="button" class="btn ghost reg-tab active" data-tab="table" style="padding:5px 10px;font-size:12px">Registry</button>
+      <button type="button" class="btn ghost reg-tab" data-tab="health" style="padding:5px 10px;font-size:12px">Health Index</button>
+      <button type="button" class="btn ghost reg-tab" data-tab="capacity" style="padding:5px 10px;font-size:12px">Capacity Deficit</button>
+      <button type="button" class="btn ghost reg-tab" data-tab="conn" style="padding:5px 10px;font-size:12px">Connectivity</button>
+      <button type="button" class="btn ghost reg-tab" data-tab="buffer" style="padding:5px 10px;font-size:12px">Buffer Pressure</button>
+      <button type="button" class="btn ghost reg-tab" data-tab="queue" style="padding:5px 10px;font-size:12px">Verification Queue</button>
+      <button type="button" class="btn ghost reg-tab" data-tab="retention" style="padding:5px 10px;font-size:12px">Retention &amp; Recharge</button>
+    </div>
+
+    <div id="reg-pane-table">
+      <div class="kpis">
+        <div class="kpi"><b>${feats.length}</b><span>mapped drain segments (${linkedCnt} snapped links)</span></div>
+        <div class="kpi"><b>${(settles?.features || []).length}</b><span>settlement clusters · ${(miss?.features || []).length} OSM road gaps</span></div>
+      </div>
+      <div class="notice" style="padding:8px 10px">
+        <b>Coverage gaps:</b> Owner unknown: <b>${noOwnerCnt}/${feats.length}</b> · Inspection date missing (<code>no record</code>): <b>${noInspCnt}/${feats.length}</b>.
+        ${(miss?.features || []).length === 0 ? '<br><small class="muted">OSM roadside/highway layer: offline/unreachable during build — skipped (no fabricated road gaps).</small>' : ''}
+      </div>
+      <div class="plan-grid">
+        <label><span>Search ID, name or ward</span><input id="reg-q" type="search" placeholder="e.g. P_0001, V200, Kengeri"></label>
+        <label><span>Class</span>
+          <select id="reg-cls">
+            <option value="">All classes (${feats.length})</option>
+            <option value="primary">primary (${feats.filter(f => f.properties.class === 'primary').length})</option>
+            <option value="secondary">secondary (${feats.filter(f => f.properties.class === 'secondary').length})</option>
+            <option value="tertiary_or_roadside">tertiary_or_roadside (${feats.filter(f => f.properties.class === 'tertiary_or_roadside').length})</option>
+          </select>
+        </label>
+        <label><span>Sub-basin</span>
+          <select id="reg-sub">
+            <option value="">All sub-basins</option>
+            ${subList.map(sb => `<option value="${sb}">${sb}</option>`).join('')}
+          </select>
+        </label>
+        <label style="justify-content:flex-end"><span>Lake connection</span><span><input id="reg-lake" type="checkbox" style="width:auto;vertical-align:middle"> Connected to lake</span></label>
+      </div>
+      <div class="row" style="flex-wrap:wrap;gap:6px;margin:8px 0">
+        <button id="reg-csv-btn" type="button" class="btn">Export CSV</button>
+        <button id="reg-gj-btn" type="button" class="btn ghost">Export GeoJSON</button>
+      </div>
+      <details style="margin:6px 0"><summary>Registry &amp; health placeholders (${regPlaceholders.length}) <span class="badge Placeholder">placeholder</span></summary><div>
+        <table><thead><tr><th>Parameter</th><th>Value</th><th>Unit</th></tr></thead><tbody>
+          ${regPlaceholders.map(it => `<tr><td><small>${esc(it.name)}</small> <span class="badge Placeholder">placeholder</span></td><td><b>${it.value}</b></td><td><small class="muted">${esc(it.unit)}</small></td></tr>`).join('')}
+        </tbody></table>
+      </div></details>
+      <div id="reg-table-wrap"></div>
+    </div>
+
+    <div id="reg-pane-health" hidden></div>
+    <div id="reg-pane-capacity" hidden></div>
+    <div id="reg-pane-conn" hidden></div>
+    <div id="reg-pane-buffer" hidden></div>
+    <div id="reg-pane-queue" hidden></div>
+    <div id="reg-pane-retention" hidden></div>`;
+
+  // Render (a) Rajakaluve Health Index
+  const renderHealthPane = () => {
+    const elH = el.querySelector('#reg-pane-health');
+    const hFeats = healthFC?.features || [];
+    if (!hFeats.length) {
+      elH.innerHTML = '<div class="notice">Health index not built yet. Run <code>python pipeline/build_drain_health.py</code>.</div>';
+      return;
+    }
+    const ranked = [...hFeats].sort((a, b) => b.properties.stress_index - a.properties.stress_index);
+    const critN = ranked.filter(f => f.properties.health_tier === 'Critical').length;
+    const highN = ranked.filter(f => f.properties.health_tier === 'High').length;
+    elH.innerHTML = `
+      <div class="kpis">
+        <div class="kpi"><b>${critN} / ${highN}</b><span>Critical / High stress segments</span></div>
+        <div class="kpi"><b>${ranked.length}</b><span>segments scored (0–1 equal weight)</span></div>
+      </div>
+      <p class="muted">Equal-weight average of three <code>0–1</code> scaled stress parts inside <b>${hFeats[0].properties.buffer_width_m} m</b> (<span class="badge Placeholder">placeholder</span>): (1) encroached edge share (<code>typology</code>), (2) bottlenecks/km, (3) built-up share.</p>
+      <div style="max-height:44vh;overflow:auto">
+        <table><thead><tr><th>Segment</th><th>Health</th><th>Encr / Bneck / Built</th></tr></thead><tbody>
+          ${ranked.slice(0, 60).map(f => {
+            const p = f.properties;
+            const cls = p.health_tier === 'Critical' ? 'crit' : p.health_tier === 'High' ? 'high' : p.health_tier === 'Moderate' ? 'mod' : 'low';
+            return `<tr class="click h-row" data-rid="${esc(p.id)}">
+              <td><b>${esc(p.id)}</b> · ${esc(p.name)}<br><small class="muted">${esc(p.ward || 'not in our data')}</small></td>
+              <td class="${cls}"><b>${p.health_score}/100</b><span class="tier ${cls}">${esc(p.health_tier)}</span><br><small class="muted">stress ${p.stress_index}</small></td>
+              <td><small>${Math.round(p.encroached_share * 100)}% / ${p.bottlenecks_per_km}/km / ${Math.round(p.built_up_share * 100)}%</small></td>
+            </tr>`;
+          }).join('')}
+        </tbody></table>
+      </div>`;
+    elH.querySelectorAll('.h-row').forEach(tr => {
+      tr.onclick = () => {
+        const f = ranked.find(x => x.properties.id === tr.dataset.rid);
+        if (!f) return;
+        const cs = f.geometry.coordinates;
+        map.flyTo({ center: cs[Math.floor(cs.length / 2)], zoom: 14 });
+        if (onTraceDrain) onTraceDrain(f.properties.id);
+      };
+    });
+  };
+
+  // Render (b) Connectivity Audit (counts + 5 clickable examples each)
+  const renderConnPane = () => {
+    const elC = el.querySelector('#reg-pane-conn');
+    if (!connJson?.counts) {
+      elC.innerHTML = '<div class="notice">Connectivity audit not built yet. Run <code>python pipeline/build_drain_health.py</code>.</div>';
+      return;
+    }
+    const c = connJson.counts;
+    const ex = connJson.examples || {};
+    const section = (title, list) => `
+      <h4>${esc(title)} (showing ${list.length} example${list.length === 1 ? '' : 's'})</h4>
+      ${list.length ? `<div style="margin-bottom:8px"><table><thead><tr><th>Feature</th><th>Evidence / distance</th></tr></thead><tbody>
+        ${list.map(it => `<tr class="click conn-row" data-lat="${it.lat}" data-lon="${it.lon}">
+          <td><b>${esc(it.name)}</b>${it.ward ? `<br><small class="muted">${esc(it.ward)}</small>` : ''}</td>
+          <td><small>${esc(it.detail)}</small></td>
+        </tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">None found in current audit.</p>'}`;
+
+    elC.innerHTML = `
+      <div class="kpis">
+        <div class="kpi"><b>${c.orphan_lakes}</b><span>orphan existing lakes</span></div>
+        <div class="kpi"><b>${c.dead_end_drains} / ${c.broken_links}</b><span>dead-end drains / broken links</span></div>
+      </div>
+      <p class="muted">Tap any example below to fly to the junction on the map for verification.</p>
+      ${section('Orphan existing lakes', ex.orphan_lakes || [])}
+      ${section('Dead-end drains', ex.dead_end_drains || [])}
+      ${section('Broken / cyclic links', ex.broken_links || [])}`;
+    elC.querySelectorAll('.conn-row').forEach(tr => {
+      tr.onclick = () => map.flyTo({ center: [+tr.dataset.lon, +tr.dataset.lat], zoom: 15 });
+    });
+  };
+
+  // Render (c) Buffer Pressure view with editable width + legal challenge notice
+  const renderBufferPane = () => {
+    const elB = el.querySelector('#reg-pane-buffer');
+    const bFeats = bufFC?.features || [];
+    if (!bFeats.length) {
+      elB.innerHTML = '<div class="notice">Buffer pressure data not built yet. Run <code>python pipeline/build_drain_health.py</code>.</div>';
+      return;
+    }
+    elB.innerHTML = `
+      <div class="notice" style="border-color:var(--red);background:#fdecea">
+        <b>Legal caveat:</b> Buffer rules are under legal challenge and may change. Width below is an editable placeholder scenario, not an enforceable boundary.
+      </div>
+      <label class="lrow" style="margin:8px 0">Buffer width (<span class="badge Placeholder">placeholder</span>): <b id="buf-w-val">${Math.round(defBufW)}</b> m
+        <input id="buf-w-slider" type="range" min="15" max="100" step="5" value="${Math.round(defBufW)}" style="width:140px;margin-left:auto">
+      </label>
+      <div id="buf-out"></div>`;
+
+    const stops = [15, 30, 50, 75, 100];
+    const interpMetric = (widthsObj, targetW) => {
+      const w = Math.max(15, Math.min(100, targetW));
+      let lo = 15, hi = 100;
+      for (let i = 0; i < stops.length - 1; i++) {
+        if (w >= stops[i] && w <= stops[i + 1]) { lo = stops[i]; hi = stops[i + 1]; break; }
+      }
+      const a = widthsObj?.[`w${lo}`] || { built_share: 0, built_ha: 0, bottlenecks: 0 };
+      const b = widthsObj?.[`w${hi}`] || a;
+      const t = hi === lo ? 0 : (w - lo) / (hi - lo);
+      return {
+        built_share: a.built_share + t * (b.built_share - a.built_share),
+        built_ha: a.built_ha + t * (b.built_ha - a.built_ha),
+        bottlenecks: Math.round(a.bottlenecks + t * (b.bottlenecks - a.bottlenecks)),
+      };
+    };
+
+    const updateBuf = () => {
+      const w = +elB.querySelector('#buf-w-slider').value;
+      elB.querySelector('#buf-w-val').textContent = w;
+      let totalBuiltHa = 0;
+      let highPressCnt = 0;
+      const scored = bFeats.map(f => {
+        const m = interpMetric(f.properties.widths, w);
+        totalBuiltHa += m.built_ha;
+        if (m.built_share >= 0.5) highPressCnt++;
+        const col = m.built_share >= 0.7 ? '#8b0000' : m.built_share >= 0.5 ? '#d7301f' : m.built_share >= 0.25 ? '#c47f17' : '#2b6f9e';
+        return { f, ...m, col };
+      }).sort((x, y) => y.built_share - x.built_share || y.built_ha - x.built_ha);
+
+      if (map.getSource('buffer_pressure')) {
+        map.getSource('buffer_pressure').setData({
+          type: 'FeatureCollection',
+          features: scored.map(x => ({ ...x.f, properties: { ...x.f.properties, pressure_color: x.col } })),
+        });
+      }
+
+      elB.querySelector('#buf-out').innerHTML = `
+        <div class="kpis">
+          <div class="kpi"><b>${fmt(totalBuiltHa, 1)} ha</b><span>built-up area inside ${w} m buffer</span></div>
+          <div class="kpi"><b>${highPressCnt} / ${scored.length}</b><span>segments &gt;= 50% built-up</span></div>
+        </div>
+        <div style="max-height:38vh;overflow:auto">
+          <table><thead><tr><th>Drain segment</th><th>Built-up at ${w} m</th><th>Area / Bnecks</th></tr></thead><tbody>
+            ${scored.slice(0, 60).map(x => {
+              const p = x.f.properties;
+              const cls = x.built_share >= 0.5 ? 'crit' : x.built_share >= 0.25 ? 'mod' : 'low';
+              return `<tr class="click buf-row" data-rid="${esc(p.id)}">
+                <td><b>${esc(p.id)}</b> · ${esc(p.name)}<br><small class="muted">${esc(p.ward || 'not in our data')}</small></td>
+                <td class="${cls}"><b>${Math.round(x.built_share * 100)}%</b></td>
+                <td><small>${fmt(x.built_ha, 1)} ha · ${x.bottlenecks} bnecks</small></td>
+              </tr>`;
+            }).join('')}
+          </tbody></table>
+        </div>`;
+      elB.querySelectorAll('.buf-row').forEach(tr => {
+        tr.onclick = () => {
+          const item = scored.find(x => x.f.properties.id === tr.dataset.rid);
+          if (!item) return;
+          const cs = item.f.geometry.coordinates;
+          map.flyTo({ center: cs[Math.floor(cs.length / 2)], zoom: 14 });
+        };
+      });
+    };
+    elB.querySelector('#buf-w-slider').oninput = updateBuf;
+    updateBuf();
+  };
+
+  const renderCapacityPane = () => {
+    const elCap = el.querySelector('#reg-pane-capacity');
+    if (!capFC?.features?.length) {
+      elCap.innerHTML = '<div class="notice">Capacity dataset not built yet. Run <code>python pipeline/build_drain_capacity.py</code>.</div>';
+      return;
+    }
+    elCap.innerHTML = `
+      <div class="notice" style="padding:8px 10px">
+        <b>Indicative only until real cross-sections are surveyed.</b> Cross-sections, lining Manning <i>n</i>, Rational <i>C</i>, and sewage share are placeholders; sensitivity runs ±30% roughness &amp; cross-section variants.
+      </div>
+      <div class="plan-grid">
+        <label><span>Rainfall scenario: <b id="cap-rain-val">90</b> mm/day</span><input id="cap-rain" type="range" min="40" max="200" step="10" value="90"></label>
+        <label><span>Sewage share of capacity: <b id="cap-sewage-val">0</b>% <span class="badge Placeholder">placeholder</span></span><input id="cap-sewage" type="range" min="0" max="40" step="5" value="0"></label>
+      </div>
+      <div id="cap-out"></div>`;
+
+    const updateCap = () => {
+      const rainMm = +elCap.querySelector('#cap-rain').value;
+      const sewageSharePct = +elCap.querySelector('#cap-sewage').value;
+      elCap.querySelector('#cap-rain-val').textContent = rainMm;
+      elCap.querySelector('#cap-sewage-val').textContent = sewageSharePct;
+
+      const evalRes = evaluateDrainDeficits(capFC, { rainMm, sewageSharePct, assumptions: assump });
+      const segs = evalRes.segments;
+      const robN = segs.filter(s => s.deficit_label === 'robust').length;
+      const posN = segs.filter(s => s.deficit_label === 'possible').length;
+      const sumDem = segs.reduce((a, s) => a + s.demand_m3s, 0);
+      const sumCap = segs.reduce((a, s) => a + s.capacity_m3s, 0);
+      const exceeded = segs.filter(s => s.deficit_label !== 'none').sort((a, b) => b.deficit_ratio - a.deficit_ratio);
+
+      if (map.getSource('capacity_deficit')) {
+        const byIdSeg = new Map(segs.map(s => [s.id, s]));
+        map.getSource('capacity_deficit').setData({
+          type: 'FeatureCollection',
+          features: capFC.features.map(f => {
+            const s = byIdSeg.get(f.properties.id);
+            return s ? { ...f, properties: { ...f.properties, deficit_color: s.deficit_color, deficit_label: s.deficit_label, deficit_ratio: s.deficit_ratio } } : f;
+          }),
+        });
+      }
+
+      elCap.querySelector('#cap-out').innerHTML = `
+        <div class="kpis">
+          <div class="kpi"><b>${robN} / ${posN}</b><span>robust / possible deficit segments (±30% test)</span></div>
+          <div class="kpi"><b>${fmt(sumDem, 0)} / ${fmt(sumCap, 0)} m³/s</b><span>summed peak demand vs Manning capacity</span></div>
+        </div>
+        <p class="muted">Method: <code>${esc(segs[0]?.catchment_method || 'nearest_drain_in_subbasin')}</code>. Showing <b>${exceeded.length}</b> segments where Rational peak runoff exceeds capacity (or -30% variant):</p>
+        <div style="max-height:38vh;overflow:auto">
+          <table><thead><tr><th>Segment (slope / lining)</th><th>Demand / Cap</th><th>Deficit (±30%)</th></tr></thead><tbody>
+            ${exceeded.slice(0, 60).map(s => {
+              const cls = s.deficit_label === 'robust' ? 'crit' : 'mod';
+              return `<tr class="click cap-row" data-rid="${esc(s.id)}">
+                <td><b>${esc(s.id)}</b> · ${esc(s.name)}<br><small class="muted">${esc(s.ward || 'not in our data')} · S=${s.slope} · ${esc(s.lining_type)}</small></td>
+                <td><b>${fmt(s.demand_m3s, 1)}</b> / ${fmt(s.capacity_m3s, 1)} m³/s<br><small class="muted">[${fmt(s.capacity_low_m3s, 1)}–${fmt(s.capacity_high_m3s, 1)}]</small></td>
+                <td class="${cls}"><b>${s.deficit_ratio}×</b><span class="tier ${cls}">${esc(s.deficit_label)}</span></td>
+              </tr>`;
+            }).join('')}
+          </tbody></table>
+        </div>`;
+
+      elCap.querySelectorAll('.cap-row').forEach(tr => {
+        tr.onclick = () => {
+          const f = capFC.features.find(x => x.properties.id === tr.dataset.rid);
+          if (!f) return;
+          const cs = f.geometry.coordinates;
+          map.flyTo({ center: cs[Math.floor(cs.length / 2)], zoom: 14 });
+          if (onTraceDrain) onTraceDrain(f.properties.id);
+        };
+      });
+    };
+    elCap.querySelector('#cap-rain').oninput = updateCap;
+    elCap.querySelector('#cap-sewage').oninput = updateCap;
+    updateCap();
+  };
+
+  const renderQueuePane = () => {
+    const elQ = el.querySelector('#reg-pane-queue');
+    if (!obsFC?.features?.length) {
+      elQ.innerHTML = '<div class="notice">Obstruction candidates not built yet. Run <code>python pipeline/build_obstructions.py</code>.</div>';
+      return;
+    }
+    let qState = loadObsQueueState();
+    const meta = obsFC.metadata || {};
+    const allObs = obsFC.features;
+
+    elQ.innerHTML = `
+      <div class="notice" style="padding:8px 10px">
+        <b>Field verification &amp; uncomputed data gaps:</b> Crossings without bridge/culvert OSM tags are labelled <code>crossing, structure unknown</code>.
+        <ul style="margin:4px 0 0;padding-left:18px">
+          <li><b>Checklist data gap — Inlet adequacy:</b> not computed (no kerb inlet, grating, or catch-pit inventory in our datasets — record on field inspection).</li>
+        </ul>
+      </div>
+      <div id="obs-kpis"></div>
+      <label class="lrow" style="margin:6px 0"><input id="obs-apply-toggle" type="checkbox" ${qState.applyToModel ? 'checked' : ''} style="width:auto"> <span>Apply confirmed obstructions as capacity penalty in Simulator &amp; Plan model <span class="badge Placeholder">placeholder</span></span></label>
+      <div class="plan-grid">
+        <label style="grid-column:1/-1"><span>Search road, drain ID or ward</span><input id="obs-q" type="text" placeholder="e.g. Karantha, OBS_0001, S_0143, Kengeri"></label>
+        <label><span>Status</span>
+          <select id="obs-status-filter">
+            <option value="">All statuses</option>
+            <option value="needs field verification">To verify (needs field verification)</option>
+            <option value="verified OK">Verified OK</option>
+            <option value="confirmed obstruction">Confirmed obstruction</option>
+          </select>
+        </label>
+        <label><span>Flag / Structure</span>
+          <select id="obs-flag-filter">
+            <option value="">All flags</option>
+            <option value="within_30m_audited_culvert">Within 30 m of audited culvert</option>
+            <option value="built_up_on_centreline">Built-up centreline (possibly covered)</option>
+            <option value="on_capacity_deficit_segment">On capacity-deficit segment</option>
+            <option value="crossing, structure unknown">Structure: crossing, structure unknown</option>
+            <option value="bridge">Structure: bridge</option>
+          </select>
+        </label>
+      </div>
+      <div class="row no-print" style="flex-wrap:wrap;gap:6px;margin:8px 0">
+        <button id="obs-export-btn" type="button" class="btn ghost">Export Queue JSON</button>
+        <button id="obs-import-btn" type="button" class="btn ghost">Import Queue JSON</button>
+        <input id="obs-import-file" type="file" accept=".json,application/json" hidden>
+      </div>
+      <div id="obs-list-wrap" style="max-height:42vh;overflow:auto"></div>`;
+
+    const syncMapAndKpis = () => {
+      const counts = { verify: 0, ok: 0, confirmed: 0 };
+      const updatedFeats = allObs.map(f => {
+        const p = f.properties;
+        const st = qState.statuses[p.id] || p.status || 'needs field verification';
+        if (st === 'confirmed obstruction') counts.confirmed++;
+        else if (st === 'verified OK') counts.ok++;
+        else counts.verify++;
+        return { ...f, properties: { ...p, status: st, field_notes: qState.notes[p.id] || '' } };
+      });
+      if (map.getSource('obstruction_candidates')) {
+        map.getSource('obstruction_candidates').setData({ type: 'FeatureCollection', features: updatedFeats });
+      }
+      elQ.querySelector('#obs-kpis').innerHTML = `
+        <div class="kpis">
+          <div class="kpi"><b>${allObs.length}</b><span>flagged candidates (${meta.deduplicated_crossings ?? allObs.length} road crossings)</span></div>
+          <div class="kpi"><b>${counts.verify} / ${counts.ok} / ${counts.confirmed}</b><span>to verify / verified OK / confirmed</span></div>
+        </div>
+        <p class="muted" style="margin:2px 0 6px">Crossings breakdown: <b>${meta.structure_breakdown_all_crossings?.bridge ?? 0}</b> bridge · <b>${meta.structure_breakdown_all_crossings?.culvert ?? 0}</b> culvert · <b>${meta.structure_breakdown_all_crossings?.['crossing, structure unknown'] ?? 0}</b> crossing, structure unknown.</p>`;
+    };
+
+    const renderQueueTable = () => {
+      syncMapAndKpis();
+      const q = elQ.querySelector('#obs-q').value.trim().toLowerCase();
+      const stFilt = elQ.querySelector('#obs-status-filter').value;
+      const flFilt = elQ.querySelector('#obs-flag-filter').value;
+      const filtered = allObs.filter(f => {
+        const p = f.properties;
+        const st = qState.statuses[p.id] || p.status || 'needs field verification';
+        if (stFilt && st !== stFilt) return false;
+        if (flFilt) {
+          if (flFilt === 'crossing, structure unknown' || flFilt === 'bridge') {
+            if (p.structure_type !== flFilt) return false;
+          } else if (!(p.flags || []).includes(flFilt)) {
+            return false;
+          }
+        }
+        if (q) {
+          const hay = `${p.id} ${p.drain_id} ${p.drain_name} ${p.road_name} ${p.ward} ${p.reason}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      const shown = filtered.slice(0, 80);
+      elQ.querySelector('#obs-list-wrap').innerHTML = `
+        <p class="muted" style="margin:4px 0">Showing <b>${shown.length}</b> of <b>${filtered.length}</b> matching candidates:</p>
+        <table><thead><tr><th>Candidate &amp; Evidence</th><th>Status &amp; Field Notes</th></tr></thead><tbody>
+          ${shown.map(f => {
+            const p = f.properties;
+            const st = qState.statuses[p.id] || p.status || 'needs field verification';
+            const note = qState.notes[p.id] || '';
+            return `<tr class="obs-row" data-oid="${esc(p.id)}">
+              <td class="click obs-fly" data-oid="${esc(p.id)}">
+                <b>${esc(p.id)}</b> · <code>${esc(p.drain_id)}</code> · <span class="badge">${esc(p.structure_type)}</span><br>
+                <b>${esc(p.road_name)}</b> <small class="muted">(${esc(p.ward)})</small><br>
+                <small class="muted">${esc(p.reason)}</small><br>
+                <small class="muted">Gaps: ${esc((p.checklist_gaps || ['inlet adequacy']).join(', '))}</small>
+              </td>
+              <td>
+                <select class="obs-status-sel" data-oid="${esc(p.id)}" aria-label="Verification status for ${esc(p.id)}" style="width:100%;margin-bottom:4px">
+                  <option value="needs field verification" ${st === 'needs field verification' ? 'selected' : ''}>To verify</option>
+                  <option value="verified OK" ${st === 'verified OK' ? 'selected' : ''}>Verified OK</option>
+                  <option value="confirmed obstruction" ${st === 'confirmed obstruction' ? 'selected' : ''}>Confirmed obstruction</option>
+                </select>
+                <input class="obs-note-inp" type="text" data-oid="${esc(p.id)}" value="${esc(note)}" placeholder="Field notes..." aria-label="Notes for ${esc(p.id)}" style="width:100%">
+              </td>
+            </tr>`;
+          }).join('')}
+        </tbody></table>`;
+
+      elQ.querySelectorAll('.obs-fly').forEach(td => {
+        td.onclick = () => {
+          const f = allObs.find(x => x.properties.id === td.dataset.oid);
+          if (!f) return;
+          map.flyTo({ center: f.geometry.coordinates, zoom: 15 });
+          if (onTraceDrain) onTraceDrain(f.properties.drain_id);
+        };
+      });
+      elQ.querySelectorAll('.obs-status-sel').forEach(sel => {
+        sel.onchange = () => {
+          qState.statuses[sel.dataset.oid] = sel.value;
+          saveObsQueueState(qState);
+          syncMapAndKpis();
+        };
+      });
+      elQ.querySelectorAll('.obs-note-inp').forEach(inp => {
+        inp.onchange = () => {
+          qState.notes[inp.dataset.oid] = inp.value;
+          saveObsQueueState(qState);
+        };
+      });
+    };
+
+    elQ.querySelector('#obs-apply-toggle').onchange = e => {
+      qState.applyToModel = Boolean(e.target.checked);
+      saveObsQueueState(qState);
+    };
+    elQ.querySelector('#obs-q').oninput = renderQueueTable;
+    elQ.querySelector('#obs-status-filter').onchange = renderQueueTable;
+    elQ.querySelector('#obs-flag-filter').onchange = renderQueueTable;
+
+    elQ.querySelector('#obs-export-btn').onclick = () => {
+      const payload = {
+        exported_at: new Date().toISOString(),
+        applyToModel: Boolean(qState.applyToModel),
+        checklist_gaps: ['inlet adequacy'],
+        items: allObs.map(f => {
+          const p = f.properties;
+          return {
+            id: p.id,
+            drain_id: p.drain_id,
+            reach_id: p.reach_id,
+            structure_type: p.structure_type,
+            status: qState.statuses[p.id] || p.status || 'needs field verification',
+            notes: qState.notes[p.id] || '',
+          };
+        }),
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'obstruction_verification_queue.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    };
+
+    const fileInput = elQ.querySelector('#obs-import-file');
+    elQ.querySelector('#obs-import-btn').onclick = () => fileInput.click();
+    fileInput.onchange = async () => {
+      const file = fileInput.files?.[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        const items = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.items) ? parsed.items : []);
+        for (const it of items) {
+          if (!it?.id) continue;
+          if (['needs field verification', 'verified OK', 'confirmed obstruction'].includes(it.status)) {
+            qState.statuses[it.id] = it.status;
+          }
+          if (typeof it.notes === 'string') qState.notes[it.id] = it.notes;
+        }
+        if (typeof parsed?.applyToModel === 'boolean') {
+          qState.applyToModel = parsed.applyToModel;
+          elQ.querySelector('#obs-apply-toggle').checked = qState.applyToModel;
+        }
+        saveObsQueueState(qState);
+        renderQueueTable();
+      } catch { /* ignore invalid JSON */ }
+      fileInput.value = '';
+    };
+
+    renderQueueTable();
+  };
+
+  const renderRetentionPane = () => {
+    const elRet = el.querySelector('#reg-pane-retention');
+    if (!retFC?.features?.length) {
+      elRet.innerHTML = '<div class="notice">Retention &amp; recharge sites not built yet. Run <code>python pipeline/build_retention_candidates.py</code>.</div>';
+      return;
+    }
+    const meta = retFC.metadata || {};
+    const allSites = retFC.features;
+
+    elRet.innerHTML = `
+      <div class="what-box" style="margin-bottom:8px">
+        <b>Co-benefit — Stormwater as a resource:</b>
+        <p style="margin:4px 0 0">Detaining and infiltrating clean stormwater off-channel cuts downstream flood peaks while recharging shallow aquifers and irrigating urban blue-green spaces. All depths, infiltration factors, and fills/yr are <b>indicative placeholders</b>.</p>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><b>${allSites.length}</b><span>open non-built sites (${fmt(meta.total_open_area_ha, 1)} ha, ESZ: ${meta.in_ecosensitive_zone ?? 0})</span></div>
+        <div class="kpi"><b>${fmt(meta.total_storage_ml, 1)} ML · ${fmt(meta.total_indicative_recharge_ml_yr, 1)} ML/yr</b><span>indicative detention storage &amp; annual recharge <span class="badge Placeholder">placeholder</span></span></div>
+      </div>
+      <div class="notice" style="padding:8px 10px;margin:6px 0">
+        <b>Mandatory safety gates on every site:</b>
+        <ul style="margin:4px 0 0;padding-left:18px">
+          <li>Recharge <b>only from clean stormwater</b>.</li>
+          <li><b>Water quality unknown, test before recharge</b> when the inflow drain may carry sewage or greywater.</li>
+          <li><b>Needs hydrogeological check (water table and soil)</b> — no groundwater depth or soil infiltration data exists in this model.</li>
+        </ul>
+      </div>
+      <div class="plan-grid">
+        <label style="grid-column:1/-1"><span>Search site, ward or drain</span><input id="ret-q" type="text" placeholder="e.g. Lake, Park, Peenya, RET_0001"></label>
+        <label><span>Land type</span>
+          <select id="ret-lt">
+            <option value="">All land types (${allSites.length})</option>
+            <option value="lost_lake_bed">Lost lake bed (${meta.by_land_type?.lost_lake_bed ?? 0})</option>
+            <option value="park">Park (${meta.by_land_type?.park ?? 0})</option>
+            <option value="wc_grassland">WorldCover grassland (${meta.by_land_type?.wc_grassland ?? 0})</option>
+            <option value="wc_bare">WorldCover bare/open (${meta.by_land_type?.wc_bare ?? 0})</option>
+            <option value="wc_shrub">WorldCover shrubland (${meta.by_land_type?.wc_shrub ?? 0})</option>
+          </select>
+        </label>
+        <label><span>Suggested design</span>
+          <select id="ret-st">
+            <option value="">All designs</option>
+            <option value="detention or retention pond">Detention / retention pond (${meta.by_suggested_type?.['detention or retention pond'] ?? 0})</option>
+            <option value="recharge well or trench">Recharge well / trench (${meta.by_suggested_type?.['recharge well or trench'] ?? 0})</option>
+            <option value="bioswale or porous strip">Bioswale / porous strip (${meta.by_suggested_type?.['bioswale or porous strip'] ?? 0})</option>
+          </select>
+        </label>
+      </div>
+      <div id="ret-table-wrap" style="max-height:42vh;overflow:auto;margin-top:6px"></div>`;
+
+    const renderRetList = () => {
+      const q = elRet.querySelector('#ret-q').value.trim().toLowerCase();
+      const lt = elRet.querySelector('#ret-lt').value;
+      const st = elRet.querySelector('#ret-st').value;
+      const filtered = allSites.filter(f => {
+        const p = f.properties;
+        if (lt && p.land_type !== lt) return false;
+        if (st && p.suggested_type !== st) return false;
+        if (q) {
+          const hay = `${p.id} ${p.name} ${p.ward} ${p.nearest_drain_id || ''} ${p.suggested_type}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      const shown = filtered.slice(0, 80);
+      elRet.querySelector('#ret-table-wrap').innerHTML = `
+        <p class="muted" style="margin:4px 0">Showing <b>${shown.length}</b> of <b>${filtered.length}</b> scored candidates (sorted by closeness, model overflow drop, open area, land type &amp; slope):</p>
+        <table><thead><tr><th>Site &amp; Suggested Design</th><th>Storage / Recharge (Indicative)</th><th>Score &amp; Safety</th></tr></thead><tbody>
+          ${shown.map(f => {
+            const p = f.properties;
+            const cls = p.composite_score >= 65 ? 'crit' : p.composite_score >= 45 ? 'mod' : 'low';
+            return `<tr class="click ret-row" data-sid="${esc(p.id)}">
+              <td>
+                <b>${esc(p.id)}</b> · ${esc(p.name)}<br>
+                <span class="badge">${esc(p.suggested_type)}</span> <small class="muted">${esc(p.land_type)} · ${p.open_area_ha} ha open · slope ${p.slope_deg}°</small><br>
+                <small class="muted">${esc(p.ward)} · ${p.dist_to_deficit_m} m to deficit/overflow${p.in_ecosensitive_zone ? ` · <b>${esc(p.ecosensitive_flag)}</b>` : ''}</small>
+              </td>
+              <td>
+                <b>${fmt(p.storage_ml, 2)} ML</b> storage<br>
+                <small class="muted">${fmt(p.indicative_recharge_ml_yr, 2)} ML/yr recharge · model -${fmt(p.model_overflow_reduction_ml, 2)} ML ov</small>
+              </td>
+              <td class="${cls}">
+                <b>${p.composite_score}</b>/100<br>
+                <small class="muted">${esc((p.safety_flags || []).join('; '))}</small>
+              </td>
+            </tr>`;
+          }).join('')}
+        </tbody></table>`;
+
+      elRet.querySelectorAll('.ret-row').forEach(tr => {
+        tr.onclick = () => {
+          const f = allSites.find(x => x.properties.id === tr.dataset.sid);
+          if (!f) return;
+          map.flyTo({ center: [f.properties.lon, f.properties.lat], zoom: 15 });
+          if (onTraceDrain && f.properties.nearest_drain_id) onTraceDrain(f.properties.nearest_drain_id);
+        };
+      });
+    };
+
+    elRet.querySelector('#ret-q').oninput = renderRetList;
+    elRet.querySelector('#ret-lt').onchange = renderRetList;
+    elRet.querySelector('#ret-st').onchange = renderRetList;
+    renderRetList();
+  };
+
+  renderHealthPane();
+  renderCapacityPane();
+  renderConnPane();
+  renderBufferPane();
+  renderQueuePane();
+  renderRetentionPane();
+
+  el.querySelectorAll('.reg-tab').forEach(btn => {
+    btn.onclick = async () => {
+      const tab = btn.dataset.tab;
+      el.querySelectorAll('.reg-tab').forEach(b => b.classList.toggle('active', b === btn));
+      for (const t of ['table', 'health', 'capacity', 'conn', 'buffer', 'queue', 'retention']) {
+        el.querySelector(`#reg-pane-${t}`).hidden = t !== tab;
+      }
+      if (onShowLayer) {
+        await onShowLayer(
+          tab === 'health' ? 'rajakaluve_health'
+            : tab === 'capacity' ? 'capacity_deficit'
+              : tab === 'conn' ? 'connectivity_audit'
+                : tab === 'buffer' ? 'buffer_pressure'
+                  : tab === 'queue' ? 'obstruction_candidates'
+                    : tab === 'retention' ? 'retention_candidates'
+                      : 'drain_registry'
+        );
+      }
+    };
+  });
+
+  let currentList = feats;
+  const csvCell = v => {
+    const s = v == null ? '' : String(v);
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+
+  const applyFilter = () => {
+    const q = el.querySelector('#reg-q').value.trim().toLowerCase();
+    const cls = el.querySelector('#reg-cls').value;
+    const sub = el.querySelector('#reg-sub').value;
+    const onlyLake = el.querySelector('#reg-lake').checked;
+
+    currentList = feats.filter(f => {
+      const p = f.properties;
+      if (cls && p.class !== cls) return false;
+      if (sub && String(p.subbasin) !== sub) return false;
+      if (onlyLake && !(p.connected_lake_ids && p.connected_lake_ids.length)) return false;
+      if (q) {
+        const hay = `${p.id} ${p.name} ${p.drain_num || ''} ${p.ward || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const show = currentList.slice(0, 80);
+    el.querySelector('#reg-table-wrap').innerHTML = `
+      <p class="muted">Showing <b>${show.length}</b> of <b>${currentList.length}</b> segments. Click a row to zoom &amp; trace upstream/downstream.</p>
+      <div style="max-height:36vh;overflow:auto">
+        <table><thead><tr><th>ID / Class</th><th>Drain / Ward</th><th>Links</th><th>Status</th></tr></thead><tbody>
+          ${show.map(f => {
+            const p = f.properties;
+            const upN = (p.upstream_ids || []).length;
+            return `<tr class="click reg-row" data-rid="${esc(p.id)}">
+              <td><b>${esc(p.id)}</b><br><small class="muted">${esc(p.class)}</small></td>
+              <td>${esc(p.name)}<br><small class="muted">${esc(p.ward || 'not in our data')} · ${fmt(p.length_m, 0)} m</small></td>
+              <td><small>↑${upN} · ↓${esc(p.downstream_id || 'outlet')}</small></td>
+              <td><small class="muted">${esc(p.owner_agency)}<br>insp: ${p.last_inspected || 'no record'}</small></td>
+            </tr>`;
+          }).join('')}
+        </tbody></table>
+      </div>`;
+
+    el.querySelectorAll('.reg-row').forEach(tr => {
+      tr.onclick = () => {
+        const f = feats.find(x => x.properties.id === tr.dataset.rid);
+        if (!f) return;
+        const cs = f.geometry.coordinates;
+        const mid = cs[Math.floor(cs.length / 2)];
+        map.flyTo({ center: mid, zoom: 14 });
+        if (onTraceDrain) onTraceDrain(f.properties.id);
+      };
+    });
+  };
+
+  el.querySelector('#reg-q').oninput = applyFilter;
+  el.querySelector('#reg-cls').onchange = applyFilter;
+  el.querySelector('#reg-sub').onchange = applyFilter;
+  el.querySelector('#reg-lake').onchange = applyFilter;
+
+  el.querySelector('#reg-csv-btn').onclick = () => {
+    const hdr = ['id', 'class', 'name', 'length_m', 'subbasin', 'ward', 'upstream_count', 'downstream_id', 'connected_lakes', 'owner_agency', 'last_inspected', 'source', 'data_confidence'];
+    const lines = [hdr.join(',')];
+    for (const f of currentList) {
+      const p = f.properties;
+      lines.push([
+        p.id, p.class, p.name, p.length_m, p.subbasin, p.ward,
+        (p.upstream_ids || []).length, p.downstream_id || '', (p.connected_lake_ids || []).length,
+        p.owner_agency, p.last_inspected || 'no record', p.source, p.data_confidence,
+      ].map(csvCell).join(','));
+    }
+    const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'vrishabhavati_drain_registry.csv';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  el.querySelector('#reg-gj-btn').onclick = () => {
+    const fc = { type: 'FeatureCollection', features: currentList };
+    const blob = new Blob([JSON.stringify(fc)], { type: 'application/geo+json;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'vrishabhavati_drain_registry.geojson';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  applyFilter();
+}
+
+export async function renderMaintenance(el, { map, lang = 'en', onTraceDrain } = {}) {
+  const kn = lang === 'kn';
+  const [reg, healthFC, capFC, wardsFC, casc, assump] = await Promise.all([
+    loadJSON('drain_registry.geojson'),
+    loadJSON('rajakaluve_health.geojson'),
+    loadJSON('drain_capacity.geojson'),
+    loadJSON('wards.geojson'),
+    loadJSON('cascade.json'),
+    loadJSON('assumptions.json'),
+  ]);
+  if (!reg?.features?.length || !casc?.nodes?.length) {
+    el.innerHTML = '<div class="notice">Maintenance view requires Drain Registry and Cascade data.</div>';
+    return;
+  }
+
+  const healthById = new Map((healthFC?.features || []).map(f => [f.properties.id, f.properties]));
+  const capById = new Map((capFC?.features || []).map(f => [f.properties.id, f.properties]));
+  const geomById = new Map(reg.features.map(f => [f.properties.id, f.geometry]));
+
+  const segments = reg.features.map(f => {
+    const p = f.properties;
+    const h = healthById.get(p.id) || {};
+    const c = capById.get(p.id) || {};
+    return {
+      ...p,
+      health_index: h.stress_index ?? h.health_index ?? 0,
+      bottlenecks_count: h.bottlenecks_count ?? 0,
+      reach_id: c.reach_id ?? null,
+    };
+  });
+
+  const graph = buildCascadeGraph(casc);
+  const { deltaByReach } = computeReachCriticalityMap(casc, graph, {
+    rainMm: 90,
+    assumptions: assump,
+    drainCapacityData: capFC,
+  });
+  const wardBlockages = buildWardReportedBlockages(wardsFC);
+  let records = loadMaintenanceRecords();
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  el.innerHTML = `<h2>${kn ? 'ಕಾಲುವೆ ನಿರ್ವಹಣೆ ಮತ್ತು ತಪಾಸಣೆ' : 'Maintenance & Inspection Priority'}</h2>
+    <div class="what-box">
+      <b>${kn ? 'ಪೂರ್ವ ಮತ್ತು ನಂತರದ ಮಳೆಗಾಲ ನಿರ್ವಹಣೆ:' : 'What is this view?'}</b>
+      <p style="margin:4px 0 0">${kn
+        ? 'ನಿರ್ವಹಣಾ ದಾಖಲೆಗಳು (desilting, waste removal, wall repair, vegetation) ಬ್ರೌಸರ್‌ನ localStorage ನಲ್ಲಿ ಉಳಿಯುತ್ತವೆ (ಬ್ಯಾಕ್‌ಎಂಡ್ ಇಲ್ಲದೆ JSON/CSV ರಫ್ತು-ಆಮದು ಲಭ್ಯ). ದೂರು ಅವಧಿ: ಜನವರಿ–ಜೂನ್ 2025.'
+        : 'Log drain maintenance offline in browser localStorage (no backend required; export/import JSON or CSV), inspect Jan–Jun 2025 ward blockages and complaints, and rank the Top 20 segments by risk-based inspection priority.'}</p>
+    </div>
+
+    <div id="maint-finding" class="notice" style="padding:8px 10px"></div>
+
+    <section class="plan-box" style="margin-top:8px">
+      <h3>1. Top 20 Inspection Priority Ranking</h3>
+      <p class="muted" style="margin:2px 0 6px">Formula: <code>downstream criticality (model overflow increase if blocked) × condition (health index) × reports (audit bottlenecks + Jan–Jun 2025 complaints) × days since inspection (unknown = max)</code>.</p>
+      <div id="maint-top20-wrap" style="max-height:38vh;overflow:auto"></div>
+    </section>
+
+    <section class="plan-box" style="margin-top:10px">
+      <h3>2. Maintenance Logbook (Offline localStorage · JSON / CSV)</h3>
+      <form id="maint-form" class="plan-grid no-print">
+        <label style="grid-column:1/-1"><span>Drain segment</span>
+          <select id="maint-drain">
+            ${segments.map(s => `<option value="${esc(s.id)}" data-ward="${esc(s.ward || '')}">${esc(s.id)} · ${esc(s.name)} (${esc(s.ward || 'not in our data')})</option>`).join('')}
+          </select>
+        </label>
+        <label><span>Work type</span>
+          <select id="maint-type">
+            ${MAINTENANCE_TYPES.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}
+          </select>
+        </label>
+        <label><span>Monsoon flag</span>
+          <select id="maint-phase">
+            ${MONSOON_PHASES.map(ph => `<option value="${esc(ph)}">${esc(ph)}</option>`).join('')}
+          </select>
+        </label>
+        <label><span>Date</span><input id="maint-date" type="date" value="${todayIso}" required></label>
+        <label><span>Inspector</span><input id="maint-inspector" type="text" placeholder="e.g. Ward AE / Team A" required></label>
+        <label><span>Before condition</span><input id="maint-before" type="text" placeholder="e.g. heavily silted / waste choked"></label>
+        <label><span>After condition</span><input id="maint-after" type="text" placeholder="e.g. flowing / clear"></label>
+        <label style="grid-column:1/-1"><span>Notes</span><input id="maint-notes" type="text" placeholder="Observations, debris volume, follow-up..."></label>
+        <div class="row" style="grid-column:1/-1;gap:6px;flex-wrap:wrap">
+          <button id="maint-save-btn" type="submit" class="btn">Save Maintenance Record</button>
+          <button id="maint-export-json" type="button" class="btn ghost">Export JSON</button>
+          <button id="maint-export-csv" type="button" class="btn ghost">Export CSV</button>
+          <button id="maint-import-btn" type="button" class="btn ghost">Import JSON / CSV</button>
+          <input id="maint-import-file" type="file" accept=".json,.csv,application/json,text/csv" hidden>
+        </div>
+      </form>
+      <div id="maint-records-wrap" style="margin-top:8px;max-height:28vh;overflow:auto"></div>
+    </section>
+
+    <section class="plan-box" style="margin-top:10px">
+      <h3>3. Reported Blockages &amp; Complaints per Ward</h3>
+      <p class="muted" style="margin:2px 0 6px"><b>Complaint period: Jan–Jun 2025</b> (BBMP grievance records for water, storm-drain, and lake categories + audit bottleneck points).</p>
+      <div class="plan-grid no-print" style="margin-bottom:6px">
+        <label style="grid-column:1/-1"><span>Filter ward</span><input id="maint-ward-q" type="text" placeholder="Search ward name..."></label>
+      </div>
+      <div id="maint-wards-wrap" style="max-height:30vh;overflow:auto"></div>
+    </section>
+
+    <section class="plan-box" style="margin-top:10px">
+      <h3>4. Pre- / Post-Monsoon Checklists &amp; Printable Ward Sheet</h3>
+      <div id="maint-checklists">
+        <details open><summary>${esc(MONSOON_CHECKLIST_TEMPLATES.pre.title)}</summary>
+          <ol style="margin:6px 0;padding-left:20px">${MONSOON_CHECKLIST_TEMPLATES.pre.items.map(it => `<li>${esc(it)}</li>`).join('')}</ol>
+        </details>
+        <details style="margin-top:6px"><summary>${esc(MONSOON_CHECKLIST_TEMPLATES.post.title)}</summary>
+          <ol style="margin:6px 0;padding-left:20px">${MONSOON_CHECKLIST_TEMPLATES.post.items.map(it => `<li>${esc(it)}</li>`).join('')}</ol>
+        </details>
+      </div>
+      <div class="row no-print" style="gap:6px;flex-wrap:wrap;margin-top:8px">
+        <select id="maint-print-ward" aria-label="Select ward for printable inspection sheet" style="flex:1 1 200px">
+          ${wardBlockages.map(w => `<option value="${esc(w.ward)}">${esc(w.ward)} (${w.reported_blockages_total} reports)</option>`).join('')}
+        </select>
+        <button id="maint-print-btn" type="button" class="btn">Print Ward Sheet</button>
+      </div>
+      <div id="maint-ward-sheet" class="notice" style="margin-top:8px;padding:8px 10px"></div>
+    </section>`;
+
+  let latestPriority = null;
+
+  const renderWardPrintSheet = () => {
+    const selWard = el.querySelector('#maint-print-ward').value;
+    const wb = wardBlockages.find(w => w.ward === selWard) || wardBlockages[0];
+    if (!wb || !latestPriority) return;
+    const wKey = normWardKey(wb.ward);
+    const wardSegs = latestPriority.ranked.filter(s => normWardKey(s.ward).includes(wKey)).slice(0, 10);
+    el.querySelector('#maint-ward-sheet').innerHTML = `
+      <b>Printable Ward Inspection Sheet · ${esc(wb.ward)}</b>
+      <div class="muted">Complaint period: Jan–Jun 2025 · Audit bottlenecks: <b>${wb.audit_bottlenecks}</b> · Water: <b>${wb.water_only_complaints}</b> · Drain: <b>${wb.drain_complaints}</b> · Lake: <b>${wb.lake_complaints}</b> · Basin segments without inspection record: <b>${latestPriority.noInspectionCount}/${latestPriority.totalSegments}</b></div>
+      ${wardSegs.length ? `<div class="tbl-wrap" style="margin-top:6px"><table><thead><tr><th>Drain</th><th>Priority</th><th>Status</th><th>Sign-off (Date / Inspector / Notes)</th></tr></thead><tbody>
+        ${wardSegs.map(s => `<tr><td><b>${esc(s.id)}</b> · ${esc(s.name)}</td><td><b>${s.priority_score}</b></td><td>${esc(s.due_flag)}</td><td>___________________________</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">No municipal drain segments intersect this ward boundary in drain_registry.geojson.</p>'}`;
+  };
+
+  const renderPriorityAndLogs = () => {
+    latestPriority = computeInspectionPriority(segments, {
+      criticalityByReach: deltaByReach,
+      wardsFC,
+      records,
+      assumptions: assump,
+      referenceDate: todayIso,
+    });
+    const pr = latestPriority;
+    el.querySelector('#maint-finding').innerHTML = `
+      <b>Audit finding — Missing inspection records:</b> <b>${pr.noInspectionCount} / ${pr.totalSegments}</b> segments have <b>no inspection record</b> (counts as max ${pr.unknownMaxDays} days <span class="badge Placeholder">placeholder</span>).
+      <b>${pr.overdueCount}</b> overdue · <b>${pr.dueCount}</b> due soon · <b>${records.length}</b> local maintenance logs saved.`;
+
+    el.querySelector('#maint-top20-wrap').innerHTML = `
+      <table><thead><tr><th># &amp; Segment</th><th>Factor Contributions (Crit · Cond · Reports · Days)</th><th>Priority &amp; Flag</th></tr></thead><tbody>
+        ${pr.top20.map((s, idx) => {
+          const badgeCls = s.due_flag === 'overdue' ? 'crit' : s.due_flag === 'due' ? 'mod' : 'low';
+          return `<tr class="click maint-p-row" data-did="${esc(s.id)}">
+            <td><b>#${idx + 1} ${esc(s.id)}</b><br><small class="muted">${esc(s.name)} · ${esc(s.ward)}</small></td>
+            <td><small>
+              Crit: <b>+${s.criticality_ml} ML</b><br>
+              Cond: <b>${s.condition_factor}</b> (H=${s.health_index})<br>
+              Reports: <b>${s.reports_factor}</b> (${s.audit_bottlenecks} bnecks + ${s.ward_complaints} Jan–Jun 2025)<br>
+              Days: <b>${s.days_since_inspection} d</b> ${s.is_unknown_inspection ? '(unknown → max)' : `(logged ${esc(s.last_inspection_date)})`}
+            </small></td>
+            <td class="${badgeCls}"><b>${fmt(s.priority_score, 1)}</b><br><span class="tier ${badgeCls}">${esc(s.due_flag)}</span></td>
+          </tr>`;
+        }).join('')}
+      </tbody></table>`;
+
+    el.querySelectorAll('.maint-p-row').forEach(tr => {
+      tr.onclick = () => {
+        const geom = geomById.get(tr.dataset.did);
+        if (geom?.coordinates?.length) {
+          map.flyTo({ center: geom.coordinates[Math.floor(geom.coordinates.length / 2)], zoom: 14 });
+        }
+        if (onTraceDrain) onTraceDrain(tr.dataset.did);
+      };
+    });
+
+    el.querySelector('#maint-records-wrap').innerHTML = records.length ? `
+      <table><thead><tr><th>Work &amp; Segment</th><th>Condition (Before → After)</th><th>Action</th></tr></thead><tbody>
+        ${records.map(r => `<tr>
+          <td><b>${esc(r.drain_id)}</b> · <span class="badge">${esc(r.type)}</span> <span class="badge">${esc(r.monsoon_phase)}</span><br><small class="muted">${esc(r.date)} · ${esc(r.inspector)}</small></td>
+          <td><small>${esc(r.before_condition || '—')} → ${esc(r.after_condition || '—')}${r.notes ? `<br>${esc(r.notes)}` : ''}</small></td>
+          <td><button type="button" class="btn ghost maint-del-btn" data-id="${esc(r.id)}" style="padding:3px 7px;font-size:11px">Delete</button></td>
+        </tr>`).join('')}
+      </tbody></table>` : '<p class="muted">No local maintenance records logged yet.</p>';
+
+    el.querySelectorAll('.maint-del-btn').forEach(btn => {
+      btn.onclick = () => {
+        records = records.filter(r => r.id !== btn.dataset.id);
+        saveMaintenanceRecords(records);
+        renderPriorityAndLogs();
+      };
+    });
+
+    renderWardPrintSheet();
+  };
+
+  const renderWardTable = () => {
+    const q = el.querySelector('#maint-ward-q').value.trim().toLowerCase();
+    const list = q ? wardBlockages.filter(w => w.ward.toLowerCase().includes(q)) : wardBlockages;
+    el.querySelector('#maint-wards-wrap').innerHTML = `
+      <table><thead><tr><th>Ward</th><th>Audit Blockages</th><th>Complaints (Jan–Jun 2025)</th><th>Total</th></tr></thead><tbody>
+        ${list.slice(0, 60).map(w => `<tr>
+          <td><b>${esc(w.ward)}</b></td>
+          <td>${w.audit_bottlenecks} <small class="muted">(${w.audit_bottlenecks_high} High)</small></td>
+          <td><small>Water: <b>${w.water_only_complaints}</b> · Drain: <b>${w.drain_complaints}</b> · Lake: <b>${w.lake_complaints}</b></small></td>
+          <td><b>${w.reported_blockages_total}</b></td>
+        </tr>`).join('')}
+      </tbody></table>`;
+  };
+
+  el.querySelector('#maint-form').onsubmit = e => {
+    e.preventDefault();
+    const dSel = el.querySelector('#maint-drain');
+    const wardTxt = dSel.options[dSel.selectedIndex]?.dataset.ward || '';
+    const rec = normalizeMaintenanceRecord({
+      id: `MAINT_${Date.now()}`,
+      drain_id: dSel.value,
+      ward: wardTxt,
+      type: el.querySelector('#maint-type').value,
+      monsoon_phase: el.querySelector('#maint-phase').value,
+      date: el.querySelector('#maint-date').value,
+      inspector: el.querySelector('#maint-inspector').value,
+      before_condition: el.querySelector('#maint-before').value,
+      after_condition: el.querySelector('#maint-after').value,
+      notes: el.querySelector('#maint-notes').value,
+    });
+    if (rec) {
+      records = [rec, ...records];
+      saveMaintenanceRecords(records);
+      el.querySelector('#maint-notes').value = '';
+      renderPriorityAndLogs();
+    }
+  };
+
+  el.querySelector('#maint-export-json').onclick = () => {
+    const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), records }, null, 2)], { type: 'application/json;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'vrishabhavati_maintenance_records.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  el.querySelector('#maint-export-csv').onclick = () => {
+    const blob = new Blob([maintenanceRecordsToCsv(records)], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'vrishabhavati_maintenance_records.csv';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  const impFile = el.querySelector('#maint-import-file');
+  el.querySelector('#maint-import-btn').onclick = () => impFile.click();
+  impFile.onchange = async () => {
+    const f = impFile.files?.[0];
+    if (!f) return;
+    try {
+      const imported = parseMaintenanceImport(await f.text());
+      if (imported.length) {
+        records = [...imported, ...records];
+        saveMaintenanceRecords(records);
+        renderPriorityAndLogs();
+      }
+    } catch { /* ignore invalid import */ }
+    impFile.value = '';
+  };
+
+  el.querySelector('#maint-ward-q').oninput = renderWardTable;
+  el.querySelector('#maint-print-ward').onchange = renderWardPrintSheet;
+  el.querySelector('#maint-print-btn').onclick = () => {
+    renderWardPrintSheet();
+    window.print();
+  };
+
+  renderWardTable();
+  renderPriorityAndLogs();
+}
+
+export async function renderGovernance(el, { map, lang = 'en' } = {}) {
+  const kn = lang === 'kn';
+  const [
+    registryFC, missingDrainsFC, connectivityJson, capacityFC,
+    obstructionsFC, bufferFC, retentionFC, bottlenecksFC, wardsFC,
+  ] = await Promise.all([
+    loadJSON('drain_registry.geojson'),
+    loadJSON('missing_roadside_drains.geojson'),
+    loadJSON('connectivity_audit.json'),
+    loadJSON('drain_capacity.geojson'),
+    loadJSON('obstruction_candidates.geojson'),
+    loadJSON('buffer_pressure.geojson'),
+    loadJSON('retention_candidates.geojson'),
+    loadJSON('bottlenecks.geojson'),
+    loadJSON('wards.geojson'),
+  ]);
+
+  if (!registryFC?.features?.length) {
+    el.innerHTML = '<div class="notice">Governance brief requires Stage 1–6 datasets. Run the pipeline scripts first.</div>';
+    return;
+  }
+
+  const maintenanceRecords = loadMaintenanceRecords();
+  const brief = buildGovernanceBrief({
+    registryFC,
+    missingDrainsFC,
+    connectivityJson,
+    capacityFC,
+    obstructionsFC,
+    bufferFC,
+    retentionFC,
+    bottlenecksFC,
+    wardsFC,
+    maintenanceRecords,
+  });
+
+  const sc = brief.scorecard;
+  const f = brief.findings;
+  const ret = f.retention_potential;
+  const govCtx = buildGovernanceContext(brief);
+
+  el.innerHTML = `<h2>${kn ? 'ಜವಾಬ್ದಾರಿ, ಸಂಪನ್ಮೂಲ ಮತ್ತು ಆಡಳಿತ ವರದಿ' : 'Accountability, Stormwater Resource &amp; Governance Brief'}</h2>
+    <div class="what-box">
+      <b>${kn ? 'ರಾಜಕಾಲುವೆ ಆಡಳಿತ ಸಾರಾಂಶ:' : 'What is this view?'}</b>
+      <p style="margin:4px 0 0">${kn
+        ? 'ಪ್ರತಿ ಉಪ-ಜಲಾನಯನ ಪ್ರದೇಶದ ಜವಾಬ್ದಾರಿ ಕಾರ್ಡ್, ಮಳೆನೀರು ಸಂಪನ್ಮೂಲ ಸಾಮರ್ಥ್ಯ ಮತ್ತು ಮುದ್ರಿಸಬಹುದಾದ ಆಡಳಿತ ವರದಿ (ಲೆಕ್ಕಾಚಾರದ ಅಂಕಿಗಳಿಂದ ಮಾತ್ರ ನಿರ್ಮಿಸಲಾಗಿದೆ).'
+        : 'Sub-basin accountability scorecard (explicitly marking unknown owners and missing inspections as unknown), stormwater-as-a-resource detention and recharge totals, and a printable Governance Brief built strictly from computed numbers.'}</p>
+    </div>
+
+    <section id="gov-scorecard" class="plan-box" style="margin-top:8px">
+      <h3>1. Sub-Basin Accountability Scorecard</h3>
+      <p class="muted" style="margin:2px 0 6px">Owner agency and 12-month inspection coverage per HydroBASINS sub-basin vs. mapping and connectivity gaps (unknown shown explicitly as <code>unknown</code>).</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Sub-basin</th><th>Mapped (km)</th><th>Owner assigned</th><th>Inspected (last 12 mo)</th><th>Coverage &amp; data gaps</th></tr></thead>
+          <tbody>
+            ${[...sc.rows, sc.total].map(r => `<tr style="${r.subbasin === 'total' ? 'font-weight:700;background:#f7f4ec' : ''}">
+              <td><b>${esc(r.label)}</b></td>
+              <td>${r.segments} (${r.length_km} km)</td>
+              <td><span class="badge">${esc(r.owner_status)}</span></td>
+              <td><span class="badge">${esc(r.inspection_status)}</span></td>
+              <td><small>${r.primary_count} primary, ${r.secondary_count} secondary · ${esc(r.mapped_tertiary_status)}</small></td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+      <p class="muted" style="margin:6px 0 0">Connectivity breaks across basin: <b>${sc.connectivity_gaps.orphan_lakes}</b> orphan existing lakes · <b>${sc.connectivity_gaps.dead_end_drains}</b> dead-end drains · <b>${sc.connectivity_gaps.broken_links}</b> broken links.</p>
+    </section>
+
+    <section id="gov-resource-panel" class="plan-box" style="margin-top:10px">
+      <h3>2. Stormwater as a Resource</h3>
+      <p class="muted" style="margin:2px 0 6px">Aggregate off-channel detention storage and indicative shallow groundwater recharge across all <b>${ret.candidates_total}</b> non-built candidate sites (<b>${fmt(ret.open_area_ha, 1)} ha</b> open land).</p>
+      <div class="kpis">
+        <div class="kpi"><b>${fmt(ret.total_storage_ml_placeholder, 1)} ML <span class="badge Placeholder">placeholder</span></b><span>total detention storage (depth placeholders 0.6–1.5 m)</span></div>
+        <div class="kpi"><b>${fmt(ret.indicative_recharge_ml_yr_placeholder, 1)} ML/yr <span class="badge Placeholder">placeholder</span></b><span>indicative annual recharge (infiltration 0.25 × 12 fills/yr)</span></div>
+      </div>
+      <div class="tbl-wrap" style="margin-top:6px">
+        <table>
+          <thead><tr><th>Site design / land breakdown</th><th>Count</th><th>Notes &amp; safety gate</th></tr></thead>
+          <tbody>
+            <tr><td>Detention / retention ponds (large flat sites)</td><td><b>${ret.by_suggested_type['detention or retention pond'] ?? 0}</b></td><td><small>Co-benefit: peak shaving + urban water reuse</small></td></tr>
+            <tr><td>Recharge wells / trenches (small open sites)</td><td><b>${ret.by_suggested_type['recharge well or trench'] ?? 0}</b></td><td><small>Recharge ONLY from verified clean stormwater</small></td></tr>
+            <tr><td>Bioswales / porous strips (narrow along drains)</td><td><b>${ret.by_suggested_type['bioswale or porous strip'] ?? 0}</b></td><td><small>Needs water quality &amp; hydrogeological check first</small></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="muted" style="margin:6px 0 0">Sources: <b>${ret.by_land_type.lost_lake_bed ?? 0}</b> lost lake beds · <b>${ret.by_land_type.park ?? 0}</b> parks · <b>${(ret.by_land_type.wc_grassland ?? 0) + (ret.by_land_type.wc_bare ?? 0) + (ret.by_land_type.wc_shrub ?? 0)}</b> WorldCover open parcels. <b>All volumes are indicative placeholders.</b></p>
+    </section>
+
+    <section id="gov-brief" class="plan-box" style="margin-top:10px">
+      <h3>3. Printable Stormwater Governance Brief</h3>
+      <p class="muted" style="margin:2px 0 6px">Built strictly from computed basin metrics (${esc(brief.generated_at)}):</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Metric group</th><th>Computed finding</th></tr></thead>
+          <tbody>
+            <tr><td><b>Registry coverage</b></td><td>${f.registry_coverage.total_segments} segments (${f.registry_coverage.length_km} km: ${f.registry_coverage.primary} primary, ${f.registry_coverage.secondary} secondary, ${f.registry_coverage.tertiary_or_roadside} tertiary/roadside); ${f.registry_coverage.orphan_lakes} orphan lakes, ${f.registry_coverage.dead_end_drains} dead-ends, ${f.registry_coverage.broken_links} broken links.</td></tr>
+            <tr><td><b>Capacity deficits (90 mm/day)</b></td><td>${f.capacity_deficits.robust_deficits_90mm} robust + ${f.capacity_deficits.possible_deficits_90mm} possible deficit segments out of ${f.capacity_deficits.segments_evaluated}; summed peak demand ${fmt(f.capacity_deficits.sum_demand_90mm_m3s, 1)} m³/s vs. indicative capacity ${fmt(f.capacity_deficits.sum_capacity_m3s, 1)} m³/s.</td></tr>
+            <tr><td><b>Obstruction candidates</b></td><td>${f.obstruction_candidates.total_candidates} candidates (${f.obstruction_candidates.deduplicated_crossings} road crossings, ${f.obstruction_candidates.structure_unknown} <code>crossing, structure unknown</code>, ${f.obstruction_candidates.within_30m_audit} within 30 m of audited obstructions, ${f.obstruction_candidates.built_up_centreline} with built-up centreline overlap); inlet adequacy uncomputed.</td></tr>
+            <tr><td><b>Maintenance &amp; buffer gaps</b></td><td>Owner assigned: ${f.maintenance_gaps.owner_assigned_pct}% (${f.maintenance_gaps.owner_unknown_count} unknown); inspected last 12 mo: ${f.maintenance_gaps.inspected_12m_pct}% (${f.maintenance_gaps.no_inspection_count} no record); ${f.maintenance_gaps.audit_bottlenecks} audit bottlenecks + ${f.maintenance_gaps.ward_water_complaints_jan_jun_2025} Jan–Jun 2025 ward water/drain/lake complaints; ${f.buffer_pressure.high_pressure_50pct_built}/${f.buffer_pressure.evaluated_segments} segments &gt;=50% built in 50 m placeholder buffer.</td></tr>
+            <tr><td><b>Retention potential</b></td><td>${f.retention_potential.candidates_total} candidate sites (${fmt(f.retention_potential.open_area_ha, 1)} ha) with ${fmt(f.retention_potential.total_storage_ml_placeholder, 1)} ML indicative detention and ${fmt(f.retention_potential.indicative_recharge_ml_yr_placeholder, 1)} ML/yr indicative recharge (placeholders).</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h4 style="margin:10px 0 4px">Six Recommended Policy &amp; Operational Actions</h4>
+      <ol id="gov-actions-list" style="padding-left:18px;margin:4px 0">
+        ${brief.recommended_actions.map(act => `<li style="margin-bottom:6px">
+          <b>${esc(act.title)}</b>: ${esc(act.action)}<br>
+          <small class="muted">Linked finding: ${esc(act.finding_link)}</small>
+        </li>`).join('')}
+      </ol>
+      <div class="row no-print" style="flex-wrap:wrap;gap:6px;margin-top:8px">
+        <button id="gov-print-btn" type="button" class="btn">Print Governance Brief</button>
+        <button id="gov-ai-btn" type="button" class="btn ghost">${kn ? 'AI ಸಾರಾಂಶ' : 'AI Governance Summary'}</button>
+      </div>
+      <div id="gov-ai-box" class="ai-box" aria-live="polite" style="margin-top:8px"></div>
+    </section>`;
+
+  el.querySelector('#gov-print-btn').onclick = () => window.print();
+  el.querySelector('#gov-ai-btn').onclick = async () => {
+    const aiBox = el.querySelector('#gov-ai-box');
+    aiBox.innerHTML = `<div class="muted">${kn ? 'ವರದಿ ವಿಶ್ಲೇಷಣೆ ಸಿದ್ಧವಾಗುತ್ತಿದೆ…' : 'Synthesising grounded governance summary from computed numbers…'}</div>`;
+    let adviceRes = null;
+    let isFallback = false;
+    try {
+      adviceRes = await requestAdvice({
+        mode: 'authority',
+        context: govCtx,
+        question: 'Summarise this Stormwater Governance Brief using ONLY the supplied computed numbers.',
+        language: lang,
+      });
+    } catch {
+      isFallback = true;
+      adviceRes = buildOfflineFallback('authority', govCtx, lang);
+    }
+    const items = adviceRes?.advice?.items || [];
+    aiBox.innerHTML = `
+      <div class="notice" style="padding:8px 10px">
+        <b>${isFallback ? 'Template governance summary (AI proxy unavailable)' : 'AI-generated from computed governance numbers. Check before acting.'}</b>
+        ${adviceRes?.advice?.summary_line ? `<p style="margin:4px 0">${esc(adviceRes.advice.summary_line)}</p>` : ''}
+        <ul style="margin:4px 0 0;padding-left:18px">
+          ${items.map(it => `<li><b>${esc(it.reach_or_location)}</b> (<code>${esc(it.work_type)}</code>): ${esc(it.what_is_wrong || it.why || '')}</li>`).join('')}
+        </ul>
+      </div>`;
   };
 }

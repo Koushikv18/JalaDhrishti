@@ -436,10 +436,16 @@ def build_mod_extra_layers(vrish_geom, vrish_buf):
     g["dt"] = pd.to_datetime(g["Grievance Date"], errors="coerce")
     cat = g["Category"].fillna("").astype(str)
     sub = g["Sub Category"].fillna("").astype(str)
-    is_w = cat.str.contains("Storm|Lake|Water", case=False) | sub.str.contains("drain|stagnation|leakage|lake|SWD|sewage|flood|overflow", case=False)
+    is_drain = cat.str.contains("Storm", case=False) | sub.str.contains("drain|SWD|sewage|stagnation|flood|overflow", case=False)
+    is_lake = cat.str.contains("Lake", case=False) | sub.str.contains("lake", case=False)
+    is_water_only = (cat.str.contains("Water", case=False) | sub.str.contains("water|leakage", case=False)) & ~is_drain & ~is_lake
+    is_w = is_drain | is_lake | is_water_only
     g["wkey"] = g["Ward Name"].map(normalize_ward_name)
     w_tot = g.groupby("wkey").size().to_dict()
     w_wat = g[is_w].groupby("wkey").size().to_dict()
+    w_water_only = g[is_water_only].groupby("wkey").size().to_dict()
+    w_drain = g[is_drain].groupby("wkey").size().to_dict()
+    w_lake = g[is_lake].groupby("wkey").size().to_dict()
     w_wat_mj = g[is_w & (g["dt"].dt.month >= 5)].groupby("wkey").size().to_dict()
 
     wards_raw = json.loads((extra / "gba_wards.geojson").read_text(encoding="utf-8"))
@@ -460,7 +466,11 @@ def build_mod_extra_layers(vrish_geom, vrish_buf):
             "area_km2": area_km2,
             "total_complaints": int(w_tot.get(wkey, 0)),
             "water_complaints": int(w_wat.get(wkey, 0)),
+            "water_only_complaints": int(w_water_only.get(wkey, 0)),
+            "drain_complaints": int(w_drain.get(wkey, 0)),
+            "lake_complaints": int(w_lake.get(wkey, 0)),
             "mayjun_water_complaints": int(w_wat_mj.get(wkey, 0)),
+            "complaint_period": "Jan-Jun 2025",
             "in_vrishabhavati": vrish_geom.intersects(gm),
         }))
     write_geojson(OUT / "wards.geojson", ward_feats)
@@ -927,6 +937,78 @@ def build_interventions_and_assumptions():
         {"id": "default_crews_enforcement", "category": "constraints", "name": "Enforcement teams available", "value": 2.0, "unit": "crews", "note": ph_note},
         {"id": "default_crews_lake", "category": "constraints", "name": "Lake contractors available", "value": 2.0, "unit": "crews", "note": ph_note},
         {"id": "default_priority_weight", "category": "constraints", "name": "Vulnerable & flood-prone priority weight", "value": 0.0, "unit": "weight", "note": ph_note},
+
+        {"id": "drain_snap_tolerance_m", "category": "registry", "name": "Drain endpoint snapping tolerance", "value": 35.0, "unit": "m", "note": ph_note},
+        {"id": "drain_lake_connect_m", "category": "registry", "name": "Drain-to-lake connection buffer", "value": 60.0, "unit": "m", "note": ph_note},
+        {"id": "road_drain_gap_buffer_m", "category": "registry", "name": "Roadside missing-drain check buffer", "value": 20.0, "unit": "m", "note": ph_note},
+        {"id": "settlement_min_area_ha", "category": "registry", "name": "Minimum built-up settlement cluster area", "value": 2.0, "unit": "ha", "note": ph_note},
+        {"id": "settlement_exposure_radius_m", "category": "registry", "name": "Settlement flood and drain exposure radius", "value": 250.0, "unit": "m", "note": ph_note},
+
+        {"id": "health_buffer_width_m", "category": "health", "name": "Rajakaluve Health Index buffer width", "value": 50.0, "unit": "m", "note": ph_note},
+        {"id": "buffer_pressure_width_m", "category": "health", "name": "Drain & lake buffer pressure width (legal challenge subject to change)", "value": 50.0, "unit": "m", "note": ph_note},
+        {"id": "connectivity_break_max_m", "category": "health", "name": "Connectivity audit broken-link check radius", "value": 120.0, "unit": "m", "note": ph_note},
+
+        {"id": "storm_duration_h", "category": "capacity", "name": "Design storm duration", "value": 3.0, "unit": "hours", "note": ph_note},
+        {"id": "storm_peaking_factor", "category": "capacity", "name": "Storm intensity peaking factor", "value": 1.6, "unit": "ratio", "note": ph_note},
+        {"id": "c_built_up", "category": "capacity", "name": "Rational C — Built-up / roads (WorldCover 50)", "value": 0.85, "unit": "ratio", "note": ph_note},
+        {"id": "c_bare_sparse", "category": "capacity", "name": "Rational C — Bare / sparse (WorldCover 60)", "value": 0.50, "unit": "ratio", "note": ph_note},
+        {"id": "c_grass_shrub", "category": "capacity", "name": "Rational C — Grassland / shrub (WorldCover 20/30)", "value": 0.35, "unit": "ratio", "note": ph_note},
+        {"id": "c_cropland", "category": "capacity", "name": "Rational C — Cropland (WorldCover 40)", "value": 0.30, "unit": "ratio", "note": ph_note},
+        {"id": "c_tree_cover", "category": "capacity", "name": "Rational C — Tree cover (WorldCover 10)", "value": 0.20, "unit": "ratio", "note": ph_note},
+        {"id": "c_water_wetland", "category": "capacity", "name": "Rational C — Water / wetland (WorldCover 80/90)", "value": 0.90, "unit": "ratio", "note": ph_note},
+        {"id": "primary_width_m", "category": "capacity", "name": "Assumed primary drain bed width", "value": 6.0, "unit": "m", "note": ph_note},
+        {"id": "primary_depth_m", "category": "capacity", "name": "Assumed primary drain depth", "value": 2.2, "unit": "m", "note": ph_note},
+        {"id": "primary_side_slope_z", "category": "capacity", "name": "Assumed primary drain side slope (H:V)", "value": 1.0, "unit": "ratio", "note": ph_note},
+        {"id": "secondary_width_m", "category": "capacity", "name": "Assumed secondary drain bed width", "value": 2.5, "unit": "m", "note": ph_note},
+        {"id": "secondary_depth_m", "category": "capacity", "name": "Assumed secondary drain depth", "value": 1.4, "unit": "m", "note": ph_note},
+        {"id": "secondary_side_slope_z", "category": "capacity", "name": "Assumed secondary drain side slope (H:V)", "value": 0.5, "unit": "ratio", "note": ph_note},
+        {"id": "tertiary_width_m", "category": "capacity", "name": "Assumed tertiary drain bed width", "value": 0.8, "unit": "m", "note": ph_note},
+        {"id": "tertiary_depth_m", "category": "capacity", "name": "Assumed tertiary drain depth", "value": 0.6, "unit": "m", "note": ph_note},
+        {"id": "tertiary_side_slope_z", "category": "capacity", "name": "Assumed tertiary drain side slope (H:V)", "value": 0.2, "unit": "ratio", "note": ph_note},
+        {"id": "manning_n_lined", "category": "capacity", "name": "Manning roughness n (lined RCC/stone)", "value": 0.015, "unit": "s/m^(1/3)", "note": ph_note},
+        {"id": "manning_n_mixed", "category": "capacity", "name": "Manning roughness n (mixed lining)", "value": 0.024, "unit": "s/m^(1/3)", "note": ph_note},
+        {"id": "manning_n_natural", "category": "capacity", "name": "Manning roughness n (natural unlined)", "value": 0.035, "unit": "s/m^(1/3)", "note": ph_note},
+        {"id": "min_slope_floor", "category": "capacity", "name": "Minimum channel longitudinal slope floor", "value": 0.001, "unit": "m/m", "note": ph_note},
+        {"id": "silt_loss_per_high_bneck", "category": "capacity", "name": "Capacity loss per nearby High bottleneck", "value": 0.08, "unit": "fraction", "note": ph_note},
+        {"id": "silt_loss_per_other_bneck", "category": "capacity", "name": "Capacity loss per nearby Med/Obs bottleneck", "value": 0.03, "unit": "fraction", "note": ph_note},
+        {"id": "sewage_share_pct", "category": "capacity", "name": "Dry-weather sewage share occupying drain capacity", "value": 0.0, "unit": "%", "note": ph_note},
+
+        {"id": "crossing_cluster_radius_m", "category": "obstructions", "name": "Road-drain crossing deduplication radius", "value": 15.0, "unit": "m", "note": ph_note},
+        {"id": "culvert_audit_radius_m", "category": "obstructions", "name": "Radius matching crossing to audited obstructed culvert", "value": 30.0, "unit": "m", "note": ph_note},
+        {"id": "covered_centreline_min_built_frac", "category": "obstructions", "name": "Min built-up share along centreline to flag possibly covered stretch", "value": 0.50, "unit": "fraction", "note": ph_note},
+        {"id": "confirmed_obstruction_penalty_pct", "category": "obstructions", "name": "Channel capacity penalty per confirmed field obstruction", "value": 12.0, "unit": "%", "note": ph_note},
+
+        {"id": "inspection_unknown_max_days", "category": "maintenance", "name": "Days assumed since inspection when last_inspected is unknown", "value": 730.0, "unit": "days", "note": ph_note},
+        {"id": "inspection_interval_pre_monsoon_days", "category": "maintenance", "name": "Pre-monsoon inspection cadence threshold (due/overdue)", "value": 180.0, "unit": "days", "note": ph_note},
+        {"id": "inspection_interval_post_monsoon_days", "category": "maintenance", "name": "Post-monsoon inspection cadence threshold", "value": 365.0, "unit": "days", "note": ph_note},
+
+        {"id": "retention_min_area_ha", "category": "retention", "name": "Minimum open site area for retention/recharge candidate", "value": 0.25, "unit": "ha", "note": ph_note},
+        {"id": "retention_max_slope_deg", "category": "retention", "name": "Maximum site slope for retention/recharge candidate", "value": 5.0, "unit": "degrees", "note": ph_note},
+        {"id": "retention_max_dist_to_deficit_m", "category": "retention", "name": "Maximum distance from deficit or overflow segment", "value": 500.0, "unit": "m", "note": ph_note},
+        {"id": "retention_pond_min_area_ha", "category": "retention", "name": "Minimum open area for detention/retention pond", "value": 1.0, "unit": "ha", "note": ph_note},
+        {"id": "retention_pond_max_slope_deg", "category": "retention", "name": "Maximum slope for flat detention/retention pond", "value": 3.0, "unit": "degrees", "note": ph_note},
+        {"id": "retention_narrow_max_ratio", "category": "retention", "name": "Max isoperimetric ratio for narrow bioswale strip", "value": 0.35, "unit": "ratio", "note": ph_note},
+        {"id": "retention_pond_depth_m", "category": "retention", "name": "Indicative detention/retention pond storage depth", "value": 1.5, "unit": "m", "note": ph_note},
+        {"id": "retention_trench_depth_m", "category": "retention", "name": "Indicative recharge well/trench effective depth", "value": 1.0, "unit": "m", "note": ph_note},
+        {"id": "retention_bioswale_depth_m", "category": "retention", "name": "Indicative bioswale/porous strip storage depth", "value": 0.6, "unit": "m", "note": ph_note},
+        {"id": "retention_infiltration_factor", "category": "retention", "name": "Indicative fraction of stored runoff infiltrated (recharge)", "value": 0.25, "unit": "fraction", "note": ph_note},
+        {"id": "retention_fills_per_year", "category": "retention", "name": "Indicative storm fills per year", "value": 12.0, "unit": "fills/yr", "note": ph_note},
+        {"id": "retention_cost_base_lakh", "category": "retention", "name": "Retention/recharge site fixed setup cost", "value": 8.0, "unit": "Rs lakh", "note": ph_note},
+        {"id": "retention_cost_per_ha_lakh", "category": "retention", "name": "Retention/recharge site variable area cost", "value": 14.0, "unit": "Rs lakh/ha", "note": ph_note},
+        {"id": "retention_crew_days_base", "category": "retention", "name": "Retention/recharge site base crew-days", "value": 6.0, "unit": "crew-days", "note": ph_note},
+        {"id": "retention_crew_days_per_ha", "category": "retention", "name": "Retention/recharge site variable crew-days", "value": 4.0, "unit": "crew-days/ha", "note": ph_note},
+        {"id": "retention_lead_days", "category": "retention", "name": "Retention/recharge site design & clearance lead time", "value": 15.0, "unit": "days", "note": ph_note},
+
+        {"id": "corridor_storage_m3_per_km", "category": "hydraulics", "name": "Natural corridor off-channel floodplain storage per reach km", "value": 1500.0, "unit": "m3/km", "note": ph_note},
+        {"id": "drain_desilt_bonus_ml", "category": "drain_interventions", "name": "Conveyance bonus per drain-segment desilting action", "value": 12.0, "unit": "ML", "note": ph_note},
+        {"id": "width_restore_bonus_ml", "category": "drain_interventions", "name": "Conveyance bonus per drain width restoration", "value": 25.0, "unit": "ML", "note": ph_note},
+        {"id": "deline_retention_m3", "category": "drain_interventions", "name": "Corridor buffer storage gained per de-lining action", "value": 3500.0, "unit": "m3", "note": ph_note},
+        {"id": "buffer_restore_retention_m3", "category": "drain_interventions", "name": "Vegetated buffer storage gained per buffer restoration", "value": 4500.0, "unit": "m3", "note": ph_note},
+        {"id": "link_reconnect_bonus_ml", "category": "drain_interventions", "name": "Conveyance unlocked per broken-link reconnection", "value": 18.0, "unit": "ML", "note": ph_note},
+        {"id": "obstruction_remove_bonus_ml", "category": "drain_interventions", "name": "Conveyance restored per crossing obstruction removal", "value": 15.0, "unit": "ML", "note": ph_note},
+        {"id": "drain_intervention_cost_lakh", "category": "drain_interventions", "name": "Unit cost per drain-level restoration/reconnection action", "value": 9.5, "unit": "Rs lakh", "note": ph_note},
+        {"id": "drain_intervention_crew_days", "category": "drain_interventions", "name": "Crew-days per drain-level restoration/reconnection action", "value": 6.0, "unit": "crew-days", "note": ph_note},
+        {"id": "drain_intervention_lead_days", "category": "drain_interventions", "name": "Lead time per drain-level restoration/reconnection action", "value": 10.0, "unit": "days", "note": ph_note},
     ]
 
     write_json(OUT / "assumptions.json", {
@@ -1452,6 +1534,7 @@ def build_validation():
                 q.append(nxt)
 
     bneck_hi = [shape(f["geometry"]) for f in bneck if f["properties"].get("severity") == "High"]
+    bneck_all = [shape(f["geometry"]) for f in bneck]
     flood_pts = [shape(f["geometry"]) for f in flood]
     vuln_pts = [shape(f["geometry"]) for f in vuln]
     lost_polys = [shape(f["geometry"]) for f in lost]
@@ -1504,6 +1587,9 @@ def build_validation():
                     pass
 
             nb_hi = sum(1 for g in bneck_hi if wg.contains(g))
+            nb_all = sum(1 for g in bneck_all if wg.contains(g))
+            p["audit_bottlenecks"] = int(nb_all)
+            p["audit_bottlenecks_high"] = int(nb_hi)
             nf = sum(1 for g in flood_pts if wg.contains(g))
             nv = sum(1 for g in vuln_pts if wg.contains(g))
             lost_km2 = sum(wg.intersection(g).area * 111.32 * 108.5 for g in lost_polys if wg.intersects(g))
