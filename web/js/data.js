@@ -1,16 +1,27 @@
-// Loads and caches files from web/data/. A missing file resolves to null so the app can
-// show "not built yet" instead of failing.
+// Loads and caches files from web/data/. Failed loads are evicted so callers can retry cleanly.
 const cache = new Map();
 
 export function loadJSON(path) {
   if (!cache.has(path)) {
-    cache.set(path, fetch(`data/${path}`).then(r => (r.ok ? r.json() : null)).catch(() => null));
+    const p = fetch(`data/${path}`)
+      .then(r => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then(val => {
+        if (val == null) cache.delete(path);
+        return val;
+      });
+    cache.set(path, p);
   }
   return cache.get(path);
 }
 
+export function clearLoadCache() { cache.clear(); }
+
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const fmt = (v, d = 0) => (v == null || Number.isNaN(v) ? '–' : Number(v).toLocaleString('en-IN', { maximumFractionDigits: d }));
+export const pl = (n, one, many) => (Number(n) === 1 ? one : many);
+export const normWardName = s => String(s || '').toLowerCase().replace(/^\d+\s*-\s*/, '').replace(/\bward\b/g, '').replace(/[^a-z0-9\u0c80-\u0cff]+/g, ' ').trim();
+export const stripWardNum = s => String(s || '').replace(/^\d+\s*-\s*/, '').trim();
 
 // ---- river / watershed topology (README §5.2) --------------------------------------------
 // rivers.geojson reaches carry `id`, `next` (downstream reach, 0/null at the mouth), `ws`,
@@ -126,6 +137,117 @@ export function geomCentre(g) {
   if (g?.coordinates) walk(g.coordinates);
   if (!pts.length) return [77.5, 12.95];
   return [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length];
+}
+
+function ringCentroid(ring) {
+  let area = 0, cx = 0, cy = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [x0, y0] = ring[j], [x1, y1] = ring[i];
+    const cr = x0 * y1 - x1 * y0;
+    area += cr;
+    cx += (x0 + x1) * cr;
+    cy += (y0 + y1) * cr;
+  }
+  if (Math.abs(area) < 1e-12) return ring[0] || [77.5, 12.95];
+  return [cx / (3 * area), cy / (3 * area)];
+}
+
+export function interiorPoint(geom) {
+  if (!geom) return [77.5, 12.95];
+  if (geom.type === 'Point') return geom.coordinates;
+  if (geom.type !== 'Polygon' && geom.type !== 'MultiPolygon') return geomCentre(geom);
+
+  const rings = geom.type === 'Polygon'
+    ? [geom.coordinates[0]]
+    : geom.coordinates.map(p => p[0]);
+  // Pick outer ring with largest bounding-box area
+  let outer = rings[0], bestSpan = -1;
+  for (const r of rings) {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const [x, y] of r) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    const sp = (x1 - x0) * (y1 - y0);
+    if (sp > bestSpan) { bestSpan = sp; outer = r; }
+  }
+
+  const cen = ringCentroid(outer);
+  if (ptInGeom(cen, geom)) return cen;
+
+  let yMin = Infinity, yMax = -Infinity;
+  for (const [, y] of outer) { if (y < yMin) yMin = y; if (y > yMax) yMax = y; }
+  for (const frac of [0.5, 0.35, 0.65, 0.22, 0.78, 0.12, 0.88]) {
+    const y = yMin + (yMax - yMin) * frac;
+    const xs = [];
+    for (let i = 0, j = outer.length - 1; i < outer.length; j = i++) {
+      const [xi, yi] = outer[i], [xj, yj] = outer[j];
+      if ((yi > y) !== (yj > y)) xs.push(xi + ((y - yi) / ((yj - yi) || 1e-12)) * (xj - xi));
+    }
+    xs.sort((a, b) => a - b);
+    let bestPt = null, bestW = -1;
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const w = xs[k + 1] - xs[k];
+      const mx = (xs[k] + xs[k + 1]) / 2;
+      if (w > bestW && ptInGeom([mx, y], geom)) { bestW = w; bestPt = [mx, y]; }
+    }
+    if (bestPt) return bestPt;
+  }
+  return outer[0] || geomCentre(geom);
+}
+
+const KN_ALIASES = [
+  ['ಕೆಂಗೇರಿ', 'kengeri'],
+  ['ರಾಜಾಜಿನಗರ', 'rajajinagara'],
+  ['ಪೀಣ್ಯ', 'peenya'],
+  ['ಚಿಕ್ಕಲ್ಲಸಂದ್ರ', 'chikkalasandra'],
+  ['ಚಿಕ್ಕಲಸಂದ್ರ', 'chikkalasandra'],
+  ['ನಾಯಂಡಹಳ್ಳಿ', 'nayanda halli'],
+  ['ಉತ್ತರಹಳ್ಳಿ', 'uttarahalli'],
+  ['ವಸಂತಪುರ', 'vasanthapura'],
+  ['ಹೆಮ್ಮಿಗೆಪುರ', 'hemmigepura'],
+  ['ಲಗ್ಗೆರೆ', 'laggere'],
+  ['ಹೊಸಕೆರೆಹಳ್ಳಿ', 'hosakerehalli'],
+  ['ಮೈಸೂರು ರಸ್ತೆ', 'mysore road'],
+];
+
+function editDistMax2(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 99;
+  const dp = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    let rowMin = dp[0];
+    for (let j = 1; j <= b.length; j++) {
+      const cur = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = cur;
+      if (dp[j] < rowMin) rowMin = dp[j];
+    }
+    if (rowMin > 2) return 99;
+  }
+  return dp[b.length];
+}
+
+export function fuzzyMatchScore(rawQuery, rawTarget) {
+  let q = normWardName(rawQuery);
+  for (const [kn, en] of KN_ALIASES) if (q.includes(kn)) q = en;
+  if (!q || q.length < 2) return 0;
+  const full = String(rawTarget || '').toLowerCase();
+  const clean = normWardName(rawTarget);
+  if (!clean) return 0;
+  if (clean === q || full === q) return 100;
+  if (clean.startsWith(q)) return 90;
+  if (clean.includes(q) || full.includes(q)) return 80;
+  const qCompact = q.replace(/\s+/g, '');
+  const cCompact = clean.replace(/\s+/g, '');
+  if (cCompact.includes(qCompact)) return 75;
+  if (qCompact.length >= 4) {
+    for (const tok of clean.split(/\s+/)) {
+      const d = editDistMax2(qCompact, tok);
+      if (d <= (qCompact.length >= 7 ? 2 : 1)) return 65 - d * 10;
+    }
+    const dAll = editDistMax2(qCompact, cCompact);
+    if (dAll <= (qCompact.length >= 7 ? 2 : 1)) return 60 - dAll * 10;
+  }
+  return 0;
 }
 
 export function nearestFeature(pt, fc, checkContain = false) {

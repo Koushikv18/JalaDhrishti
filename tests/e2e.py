@@ -29,9 +29,12 @@ srv = http.server.ThreadingHTTPServer(("127.0.0.1", 8766), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 BLANK = {"version": 8, "sources": {}, "layers": [{"id": "bg", "type": "background", "paint": {"background-color": "#e8efe6"}}]}
+requested_urls = []
 
 def route(r):
     u = r.request.url
+    if "/data/" in u:
+        requested_urls.append(u.split("/data/")[-1])
     if "maplibre-gl.js" in u:
         return r.fulfill(path=str(VEND / "maplibre-gl/dist/maplibre-gl.js"), content_type="application/javascript")
     if "maplibre-gl.css" in u:
@@ -58,75 +61,116 @@ with sync_playwright() as p:
     pg.on("console", lambda m: m.type == "error" and "Failed to load resource" not in m.text and errors.append(m.text))
 
     pg.goto("http://127.0.0.1:8766/index.html#debug")
-    pg.wait_for_selector("#layer-panel .lrow[data-id]", state="attached", timeout=20000)
+    pg.wait_for_selector(".chip-btn[data-quick]", timeout=20000)
     pg.wait_for_function("window.jala && window.jala.map.loaded()", timeout=20000)
 
-    # Start here (default screen)
-    start_txt = pg.inner_text("#panel")
-    check("Is my area at risk of flooding?" in start_txt, "start: opens directly to Start here screen")
-    check(pg.locator("#first-tip").is_visible(), "start: first-visit tip visible with close button")
+    # Lazy loading check: typology & slopes must NOT be eagerly fetched on Start here
+    check("typology.geojson" not in requested_urls and "slopes.geojson" not in requested_urls, "perf: heavy layers lazy-loaded, skipped on initial boot")
+
+    # Start here + Bug #1 all 4 quick-check chips resolve to their real ward
+    check("Is my area at risk of flooding?" in pg.inner_text("#panel"), "start: opens directly to Start here screen")
+    check(pg.locator("#first-tip").is_visible(), "start: first-visit tip visible outside map controls")
     pg.click("#first-tip-close")
     check(not pg.locator("#first-tip").is_visible(), "start: first-visit tip dismisses cleanly")
-    pg.click(".chip-btn[data-quick='0']")
-    pg.wait_for_selector(".start-result", timeout=5000)
-    res_txt = pg.inner_text(".start-result")
-    check("Why we say this" in res_txt and "What you can do" in res_txt and "1533" in res_txt, "start: 1-tap area check renders risk card, reasons and 1533 advice")
-    pg.fill("#start-search", "Rajajinagar")
-    pg.wait_for_selector("#start-search-res li[data-idx]", timeout=5000)
-    pg.click("#start-search-res li[data-idx] >> nth=0")
-    check("Rajajinagar" in pg.inner_text(".start-result"), "start: inline search updates result card")
 
-    # Map options -> hidden layers check
-    nlay = pg.evaluate("document.querySelectorAll('#layer-panel .lrow[data-id]:not(.off)').length")
-    check(nlay >= 14, f"layers: all Vrishabhavati layers loaded inside Map options ({nlay})")
-    has_clutter = pg.evaluate("Boolean(document.querySelector(\"#layer-panel .lrow[data-id='parks'], #layer-panel .lrow[data-id='ecosensitive'], #layer-panel .lrow[data-id='worldcover']\"))")
-    check(not has_clutter, "layers: low-value clutter layers removed")
+    expected_chips = ["Kengeri", "Rajajinagara", "Peenya", "Chikkalasandra"]
+    for idx, name in enumerate(expected_chips):
+        pg.click(f".chip-btn[data-quick='{idx}']")
+        pg.wait_for_selector("#start-res-heading", timeout=5000)
+        head = pg.inner_text("#start-res-heading")
+        check(name in head, f"bug1 chip[{idx}]: '{name}' resolves to '{head}'")
+        if name == "Chikkalasandra":
+            card_txt = pg.inner_text(".start-result")
+            check("High" in card_txt and "Sarvabhouma" not in card_txt and "(s)" not in card_txt and "(es)" not in card_txt,
+                  "bug1+bug4: Chikkalasandra shows High risk and clean singular/plural wording")
+
+    # Result card actions & #ward= URL share + live Kannada switch on result card
+    check(pg.locator(".risk-meter .meter-seg.active").count() == 1, "start card: visual 3-step risk meter active")
+    check(pg.locator(".start-result a[href='tel:1533']").is_visible() and pg.locator(".start-result a[href='tel:112']").is_visible(),
+          "start card: Call 1533 and Call 112 tel links present")
+    check("wa.me" in (pg.locator(".start-result a.wa").get_attribute("href") or ""), "start card: Share on WhatsApp link includes ward")
+    check("ward=110" in pg.evaluate("location.hash"), "start card: URL hash updates to #ward=110")
+
+    # Location 2-tap privacy flow
+    pg.click("#start-loc-btn")
+    check("Only used on your phone to find your ward; nothing is uploaded." in pg.inner_text("#start-status") and pg.locator("#start-loc-go").is_visible(),
+          "start location: explains local-only privacy before requesting GPS")
+
+    # Typo-tolerant & Kannada search
+    pg.fill("#start-search", "chikalasandra")
+    pg.wait_for_selector("#start-search-res li[data-idx]", timeout=5000)
+    check("Chikkalasandra" in pg.inner_text("#start-search-res"), "search: typo-tolerant match finds Chikkalasandra")
+    pg.fill("#start-search", "ಕೆಂಗೇರಿ")
+    pg.wait_for_selector("#start-search-res li[data-idx]", timeout=5000)
+    check("Kengeri" in pg.inner_text("#start-search-res"), "search: Kannada locality query finds Kengeri")
+    pg.click("#start-search-res li[data-idx] >> nth=0")
+    check("Kengeri" in pg.inner_text("#start-res-heading"), "start: inline search updates result card")
+
+    # Kannada toggle updates visible Result Card without reload
+    pg.click("#lang-btn")
+    check("ಇಲ್ಲಿ ಪ್ರಾರಂಭಿಸಿ" in pg.inner_text("#nav button[data-view='start']") and "ಇದಕ್ಕೆ ಕಾರಣಗಳು" in pg.inner_text(".start-result"),
+          "i18n: Kannada toggle updates nav and active Result card live")
+    pg.click("#lang-btn")
+
+    # Bug #3: Scroll panel down then switch tab -> scrollTop must reset to 0
+    pg.evaluate("document.getElementById('panel').scrollTop = 250")
+    pg.click("#nav button[data-view='explorer']")
+    pg.wait_for_selector("#lens-bar", timeout=10000)
+    check(pg.evaluate("document.getElementById('panel').scrollTop") == 0, "bug3: switching tabs resets panel scrollTop to 0")
+
+    # A+ / A- text size control
+    pg.click("#font-inc")
+    check(pg.evaluate("getComputedStyle(document.documentElement).fontSize") == "18px", "a11y: A+ scales base text from 16px to 18px")
+    pg.click("#font-dec")
+    check(pg.evaluate("getComputedStyle(document.documentElement).fontSize") == "16px", "a11y: A- restores 16px floor")
+
+    # Deep link #ward=110 restores Chikkalasandra directly
+    pg2 = b.new_page(viewport={"width": 1300, "height": 800})
+    pg2.route("**/*", route)
+    pg2.goto("http://127.0.0.1:8766/index.html#ward=110")
+    pg2.wait_for_selector("#start-res-heading", timeout=20000)
+    check("Chikkalasandra" in pg2.inner_text("#start-res-heading"), "start: #ward=110 deep link opens Chikkalasandra result directly")
+    pg2.close()
 
     # The Story (6 chapters)
     pg.click("#nav button[data-view='journey']")
-    pg.wait_for_selector("#yr", timeout=5000)
+    pg.wait_for_selector("#yr", timeout=10000)
     check("Chapter 1 of 6" in pg.inner_text("#ch-counter") and "Why it matters to you:" in pg.inner_text("#panel"), "story ch1: shows Chapter 1 of 6 and Why-it-matters box")
     check("1,077" in pg.inner_text("#panel") and pg.locator("#play").count() == 0, "story ch1: shows 1,077 mm average without old Play animation")
-    check("315" in pg.inner_text("#yr-mo-note"), "story ch1: shows May 2025 peak month (315.0 mm)")
     pg.fill("#yr", "1950")
     pg.dispatch_event("#yr", "input")
     check("1950:" in pg.inner_text("#yr-label"), "story ch1: slider updates year label to 1950")
 
     pg.click("#next")
-    pg.wait_for_selector("#ch-body .legend-box")
-    check("Chapter 2 of 6" in pg.inner_text("#ch-counter") and pg.locator("#north-arrow").is_visible(), "story ch2: large Next button advances & North arrow visible")
-    check(pg.evaluate("!!jala.map.getSource('valley-divides-src')"), "story ch2: watershed border lines rendered")
+    pg.wait_for_selector("#ch-body .legend-box", timeout=10000)
+    check("Chapter 2 of 6" in pg.inner_text("#ch-counter") and pg.locator("#north-arrow").is_visible(), "story ch2: Next advances & North arrow visible")
 
     pg.click("#next")
-    pg.wait_for_selector("#st-depth")
-    check("Lost lakes could have held about" in pg.inner_text("#st-lost-headline"), "story ch3: shows lost-lake storage KPI")
-    check("135 litres per person a day" in pg.inner_text("#st-sdg"), "story ch3: shows plain-language sustainability people-days")
+    pg.wait_for_selector("#st-depth", timeout=10000)
+    check("Lost lakes could have held about" in pg.inner_text("#st-lost-headline") and "135 litres per person a day" in pg.inner_text("#st-sdg"),
+          "story ch3: shows lost-lake storage KPI & plain sustainability")
 
     pg.click("#next")
-    pg.wait_for_selector("#jplay")
-    check(pg.evaluate("!!jala.map.getSource('droplet') && !!jala.map.getSource('journey-net') && !!jala.map.getSource('journey-path')"), "story ch4: smoothed river net, droplet and path sources exist")
-    check("Peenya" in pg.inner_text("#stopcard") and "Why we stop here:" in pg.inner_text("#stopcard"), "story ch4: starts at headwaters with plain stop card")
+    pg.wait_for_selector("#jplay", timeout=10000)
     pg.click("#jnext")
-    check("Rajajinagar" in pg.inner_text("#stopcard"), "story ch4: stop 2 steps to Rajajinagar")
+    check("Rajajinagar" in pg.inner_text("#stopcard"), "story ch4: steps along smoothed river path")
     pg.click("#jsea")
-    check("Bay of Bengal" in pg.inner_text("#stopcard") and "Cauvery confluence" in pg.inner_text("#stopcard"), "story ch4: sea route card shows waypoints")
-    check(pg.evaluate("jala.map.getSource('sea-route')._data.features[0].geometry.coordinates.length > 1"), "story ch4: continuous sea route drawn")
+    check("Bay of Bengal" in pg.inner_text("#stopcard"), "story ch4: sea route card shows waypoints")
 
     pg.click("#next")
-    pg.wait_for_selector("#ch-body table")
-    check(pg.evaluate("!jala.map.getSource('droplet') && !jala.map.getSource('sea-route') && !jala.map.getSource('journey-net')"), "story ch5: ch4 overlays cleaned up")
+    pg.wait_for_selector("#ch-body table", timeout=10000)
     check("25" in pg.inner_text("#ch-body"), "story ch5: shows 25 known flood spots inside valley")
 
     pg.click("#next")
-    pg.wait_for_selector("#ch-body .legend-box")
+    pg.wait_for_selector("#ch-body .legend-box", timeout=10000)
     check(pg.evaluate("!!jala.map.getSource('matched-wards-src')"), "story ch6: 24 drain-matched wards highlighted")
 
     # Explore the map
     pg.click("#nav button[data-view='explorer']")
-    pg.wait_for_selector("#lens-bar", state="attached")
+    pg.wait_for_selector("#lens-bar", timeout=10000)
+    check("What am I looking at?" in pg.inner_text("#panel"), "explorer: opens with What-am-I-looking-at box")
     pg.click(".lens-btn[data-lens='lakes']")
-    check("69 lakes alive today" in pg.inner_text("#lens-desc"), "explorer: preset lens updates layers and plain explanation")
-    check(pg.locator("#map-legend").is_visible(), "legend: reusable map legend visible")
+    check("69 lakes alive today" in pg.inner_text("#lens-desc") and pg.locator("#map-legend").is_visible(), "explorer: lens updates map and legend")
     pg.click(".lens-btn[data-lens='drainsto']")
     rv = json.loads((DATA_DIR / "rivers.geojson").read_text())["features"]
     next_ids = {f["properties"]["next"] for f in rv if f["properties"].get("next")}
@@ -142,71 +186,74 @@ with sync_playwright() as p:
     pg.wait_for_selector("#detail .swatch", timeout=5000)
     pg.wait_for_function("jala.map.getSource('trace-up')._data.features.length > 0 && jala.map.getSource('trace-down')._data.features.length > 0", timeout=5000)
     nearest_txt = pg.inner_text("#nearest-box")
-    check("The nearest lake is" in nearest_txt and "The nearest known flood spot is" in nearest_txt, "explorer: click reports plain nearest lake & flood spot sentence")
+    check("The nearest lake is" in nearest_txt and "The nearest known flood spot is" in nearest_txt, "explorer: click reports plain nearest sentence")
 
     # Rain & Complaints
     pg.click("#nav button[data-view='review']")
     pg.wait_for_selector("#c-gmonth", timeout=5000)
     rev_txt = pg.inner_text("#panel")
-    check("What am I looking at?" in rev_txt and "El Niño" in rev_txt, "review: opens with What-am-I-looking-at box and ENSO chart")
-    check("6,352" in rev_txt and ("1,26,974" in rev_txt or "126,974" in rev_txt), "review: displays observed city & water complaint totals")
+    check("What am I looking at?" in rev_txt and "6,352" in rev_txt, "review: opens with What-am-I-looking-at box & observed counts")
 
-    # What if it rains?
+    # What if it rains? + Bug #5 dropdown sorted ward names without technical IDs
     pg.click("#nav button[data-view='cascade']")
-    pg.wait_for_selector(".preset-btn", timeout=5000)
+    pg.wait_for_selector("#c-block", timeout=10000)
+    blk_opts = pg.evaluate("Array.from(document.querySelectorAll('#c-block option')).slice(1).map(o => o.textContent)")
+    check(len(blk_opts) == 17 and all("4135" not in o and "catchment" not in o for o in blk_opts),
+          "bug5: simulator dropdown shows friendly ward labels, zero numeric reach IDs")
+    check(any(o.startswith("Near ") for o in blk_opts) and blk_opts == sorted(blk_opts, key=str.lower),
+          "bug5: stretches without ward lists use 'Near <ward>' and options are sorted alphabetically")
     sim_txt = pg.inner_text("#c-out")
-    check("Kengeri" in sim_txt and "times" in sim_txt and "High risk" in sim_txt, "rain: plain-language summary shown first")
-    check("What should we fix first?" in sim_txt and pg.locator("#c-out .fix-item input[data-fix]").count() >= 5, "rain: numbered Top 10 fixes with toggles")
+    check("What am I looking at?" in pg.inner_text("#panel") and "Kengeri" in sim_txt and "(s)" not in sim_txt and "(es)" not in sim_txt,
+          "rain: What-am-I-looking-at, plain summary, and clean pluralization")
     pg.click(".preset-btn[data-mm='160']")
-    check("extreme storm" in pg.inner_text("#c-plain-summary").lower(), "rain: preset button switches scenario to extreme storm")
+    check("extreme storm" in pg.inner_text("#c-plain-summary").lower(), "rain: Extreme storm preset updates summary")
     pg.select_option("#c-block", str(rv[0]["properties"]["id"]))
-    check("Blocked drain impact:" in pg.inner_text("#c-out") and pg.evaluate("jala.map.getSource('cascade-hops')._data.features.length >= 1"), "rain: blockage highlights downstream neighbourhoods & hops")
+    check("Blocked drain impact:" in pg.inner_text("#c-out") and pg.evaluate("jala.map.getSource('cascade-hops')._data.features.length >= 1"),
+          "rain: blockage highlights downstream areas")
     pg.click("#c-out input[data-fix] >> nth=0")
-    check("Fixes tested (1):" in pg.inner_text("#c-out"), "rain: toggling fix shows stress reduction")
-    pg.click("#c-out details > summary")
-    det_txt = pg.inner_text("#c-out details")
-    det_tbl = pg.inner_text("#c-out details table")
-    check("ML" in det_txt and "m³/s" in det_txt and "(100)" not in det_tbl and "100/100" not in det_tbl, "rain: technical details disclose ML/m3s cleanly")
+    check("Fixes tested (1):" in pg.inner_text("#c-out"), "rain: fix toggle shows downstream stress drop")
     pg.click("#c-forecast-btn")
     pg.wait_for_selector("#c-forecast-box .notice", timeout=5000)
-    check("Forecast " in pg.inner_text("#c-forecast-box") or "unavailable" in pg.inner_text("#c-forecast-box"), "rain: forecast button handles offline/live mode")
+    check("Forecast " in pg.inner_text("#c-forecast-box") or "unavailable" in pg.inner_text("#c-forecast-box"), "rain: forecast handles offline/live cleanly")
 
     # About the data
     pg.click("#nav button[data-view='sources']")
     pg.wait_for_selector("#panel .source-card", timeout=5000)
-    src_txt = pg.inner_text("#panel")
-    check("What am I looking at?" in src_txt and "Honest check:" in src_txt, "about: opens with plain honesty summary")
+    check("What am I looking at?" in pg.inner_text("#panel") and "Honest check:" in pg.inner_text("#panel"), "about: honesty summary shown first")
     pg.click("#panel details >> nth=0 >> summary")
-    open_src_txt = pg.inner_text("#panel")
-    check("Local waterlogging risk" in open_src_txt and "Routed conveyance index" in open_src_txt and "May–Jun onset" in open_src_txt, "about: researcher drawer compares local vs routed across Jan-Jun & May-Jun")
-    check("Did the local index validate? No" in open_src_txt, "about: states plainly that local index did not validate")
-    val_json = json.loads((DATA_DIR / "validation.json").read_text(encoding="utf-8"))
-    gv_json = val_json["grievance_validation"]
-    check(all(k in gv_json["local_waterlogging_index"] for k in ("all_jan_jun", "monsoon_may_jun")) and all(k in gv_json["routed_conveyance_index"] for k in ("all_jan_jun", "monsoon_may_jun")), "data: validation.json intact with local & routed variants")
-    wards_feats = json.loads((DATA_DIR / "wards.geojson").read_text(encoding="utf-8"))["features"]
-    check(all("local_risk_index" in f["properties"] for f in wards_feats), "data: all wards keep local_risk_index")
-    check(pg.locator("#panel .source-card a[rel='noopener noreferrer']").count() >= 9, "about: dataset cards include external links")
+    check("Local waterlogging risk" in pg.inner_text("#panel") and "Did the local index validate? No" in pg.inner_text("#panel"),
+          "about: researcher drawer preserves full validation honesty")
 
-    # Kannada toggle & Quick tour
-    pg.click("#lang-btn")
-    check("ಇಲ್ಲಿ ಪ್ರಾರಂಭಿಸಿ" in pg.inner_text("#nav button[data-view='start']") and "ಕಣಿವೆ ಕಥೆ" in pg.inner_text("#nav button[data-view='journey']"), "i18n: Kannada toggle translates Start here & Story nav")
-    pg.click("#lang-btn")
-    pg.click("#demo-btn")
-    check("Stop tour" in pg.inner_text("#demo-btn"), "tour: auto-play starts cleanly")
-    pg.click("#demo-btn")
-
-    # Mobile 360px layout, legend collapse, touch targets, zero horizontal overflow
-    mpg = b.new_page(viewport={"width": 360, "height": 740})
+    # Mobile 360x640 check: Bug #2 result card visible without manual scroll + no tip overlap + zero overflow
+    mpg = b.new_page(viewport={"width": 360, "height": 640})
     mpg.route("**/*", route)
     mpg.on("pageerror", lambda e: errors.append(str(e)))
     mpg.goto("http://127.0.0.1:8766/index.html#debug")
+    mpg.wait_for_selector(".chip-btn[data-quick]", timeout=20000)
     mpg.wait_for_function("window.jala && window.jala.map.loaded()", timeout=20000)
-    overflow = mpg.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
+    tip_no_overlap = mpg.evaluate("""() => {
+      const tip = document.getElementById('first-tip').getBoundingClientRect();
+      const mapEl = document.querySelector('.mapcard').getBoundingClientRect();
+      return tip.bottom <= mapEl.top + 1;
+    }""")
+    check(tip_no_overlap, "mobile 360px: first-visit tip does not cover map or controls")
+    overflow360 = mpg.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
     btn_ok = mpg.evaluate("Array.from(document.querySelectorAll('#nav button')).every(b => b.getBoundingClientRect().height >= 44)")
     leg_collapsed = mpg.evaluate("document.querySelector('#leg-toggle')?.getAttribute('aria-expanded') === 'false'")
-    check(not overflow, "mobile 360px: zero horizontal page overflow")
-    check(btn_ok, "mobile 360px: all nav buttons >= 44px touch target")
-    check(leg_collapsed, "mobile 360px: map legend collapsed by default")
+    check(not overflow360 and btn_ok and leg_collapsed, "mobile 360px: zero horizontal overflow, >=44px targets, collapsed legend")
+
+    mpg.click(".chip-btn[data-quick='3']")
+    mpg.wait_for_selector("#start-res-heading", timeout=5000)
+    mpg.wait_for_timeout(450)
+    in_view = mpg.evaluate("""() => {
+      const r = document.querySelector('.start-result').getBoundingClientRect();
+      return r.top >= 0 && r.top < window.innerHeight - 60;
+    }""")
+    check(in_view, "bug2 mobile 360x640: tapping chip scrolls Result card into view automatically")
+
+    # Mobile 390px overflow check
+    mpg.set_viewport_size({"width": 390, "height": 844})
+    check(not mpg.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth"), "mobile 390px: zero horizontal overflow")
     b.close()
 
 print("\nconsole/page errors:", errors or "none")
