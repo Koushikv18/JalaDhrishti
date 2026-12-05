@@ -48,9 +48,19 @@ export async function renderReview(el) {
         ${gr.top_water_subcategories.map(r => `<tr><td>${esc(r.category)} · <small class="muted">${esc(r.sub_category)}</small></td><td>${fmt(r.count)}</td></tr>`).join('')}
       </tbody></table>
       <h3>Matched Vrishabhavati wards</h3>
-      <div style="max-height:36vh;overflow:auto"><table><thead><tr><th>Ward</th><th>Water/Drain</th><th>Total</th><th>Closed</th></tr></thead><tbody>
-        ${gr.vrish_wards.map(w => `<tr><td>${esc(w.ward)}</td><td>${fmt(w.water_drain)}</td><td>${fmt(w.total)}</td><td>${fmt(w.closed_pct, 1)}%</td></tr>`).join('')}
+      <p class="muted">Click any ward to download a shareable PNG report card.</p>
+      <div style="max-height:36vh;overflow:auto"><table><thead><tr><th>Ward</th><th>Water/Drain</th><th>Total</th><th>Closed</th><th>Card</th></tr></thead><tbody>
+        ${gr.vrish_wards.map(w => `<tr><td>${esc(w.ward)}</td><td>${fmt(w.water_drain)}</td><td>${fmt(w.total)}</td><td>${fmt(w.closed_pct, 1)}%</td><td><button class="btn ghost ward-png" data-ward="${esc(w.ward)}" data-wd="${w.water_drain}" data-tot="${w.total}" data-cl="${w.closed_pct}" style="padding:2px 7px;font-size:11px">PNG</button></td></tr>`).join('')}
       </tbody></table></div>` : ''}`;
+
+  el.querySelectorAll('.ward-png').forEach(btn => {
+    btn.onclick = () => downloadWardCard({
+      ward: btn.dataset.ward,
+      water_drain: +btn.dataset.wd,
+      total: +btn.dataset.tot,
+      closed_pct: +btn.dataset.cl,
+    });
+  });
 
   destroyCharts();
   if (rain) {
@@ -61,12 +71,61 @@ export async function renderReview(el) {
   }
 }
 
+export function downloadWardCard({ ward, water_drain, total, closed_pct, corporation = 'BBMP / GBA' }) {
+  const cv = document.createElement('canvas');
+  cv.width = 760;
+  cv.height = 400;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#f3ead8';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = '#fffaf0';
+  ctx.fillRect(24, 24, cv.width - 48, cv.height - 48);
+  ctx.strokeStyle = '#c47f17';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(24, 24, cv.width - 48, cv.height - 48);
+
+  ctx.fillStyle = '#3b2a1a';
+  ctx.font = 'bold 28px sans-serif';
+  ctx.fillText(`Vrishabhavati Ward Card · ${ward}`, 48, 78);
+  ctx.fillStyle = '#7a6a58';
+  ctx.font = '16px sans-serif';
+  ctx.fillText(`${corporation} · BBMP Grievances (Jan–Jun 2025)`, 48, 108);
+
+  const cards = [
+    ['Water & Drain Complaints', String(water_drain)],
+    ['Total Civic Complaints', String(total)],
+    ['Closure Rate', `${closed_pct ?? '–'}%`],
+  ];
+  cards.forEach(([lbl, val], idx) => {
+    const x = 48 + idx * 224;
+    ctx.fillStyle = '#f3ead8';
+    ctx.fillRect(x, 140, 206, 120);
+    ctx.fillStyle = '#2b6f9e';
+    ctx.font = 'bold 34px sans-serif';
+    ctx.fillText(val, x + 16, 200);
+    ctx.fillStyle = '#3b2a1a';
+    ctx.font = '14px sans-serif';
+    ctx.fillText(lbl, x + 16, 234);
+  });
+
+  ctx.fillStyle = '#7a6a58';
+  ctx.font = '14px sans-serif';
+  ctx.fillText('Generated client-side by JalaDrishti · Vrishabhavati AQUA CASCADE (Observed BBMP records)', 48, 336);
+  const a = document.createElement('a');
+  a.download = `ward-${String(ward).toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
+  a.href = cv.toDataURL('image/png');
+  a.click();
+}
+
 export function featureCard(layer, props) {
   const badge = layer.provLabel || layer.prov;
   const rows = Object.entries(props).filter(([, v]) => v !== null && v !== '' && typeof v !== 'object')
     .map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('');
+  const wardBtn = layer.id === 'wards' && props.total_complaints != null
+    ? `<p><button class="btn ghost" id="feat-ward-png">Download Ward Card (PNG)</button></p>` : '';
   return `<h2>${esc(props.name || props.Name || layer.name)}</h2>
     <p><span class="badge ${layer.prov}">${esc(badge)}</span> <span class="muted">${esc(layer.name)}</span></p>
+    ${wardBtn}
     <table><tbody>${rows}</tbody></table>`;
 }
 

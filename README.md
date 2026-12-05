@@ -16,11 +16,13 @@ The dashboard brings together valley boundaries, stormwater drains (Raja Kaluves
 
 | View | Purpose |
 | --- | --- |
-| **Valley Story** | 6-chapter guided walkthrough covering 1901–2025 rainfall, terrain & valley divides, lakes & stormwater drains, an animated river journey to the Bay of Bengal, flood hotspots & bottlenecks, and urban pressure. |
-| **Cascade Simulator** | What-if prioritisation simulator with a rainfall slider (`40–200 mm/day`) and channel blockage selector that computes a non-saturating 0–100 priority index combining HydroRIVERS accumulation, Copernicus 30 m slope, upstream cascade propagation, and field-audit/lost-lake pressures. |
-| **Explorer** | Toggleable 17-layer map (with optional context layers off by default) featuring search, feature inspection, upstream/downstream HydroRIVERS reach tracing, and sub-basin land-cover/DEM/population summaries. |
-| **Rain & Grievances** | 125-year rainfall statistics (1991–2020 LPA = 1,077.1 mm, El Niño / La Niña comparison) and Jan–Jun 2025 BBMP water/drain/lake grievance analysis across matched Vrishabhavati wards. |
-| **Sources** | Data provenance badges (`Observed`, `Derived`, `Estimated`, `Modelled`, `Reference`, `Reference / visual only`), Copernicus 30 m DEM vs visual-hillshade transparency, field-audit coverage, and hydraulic calibration gaps. |
+| **Valley Story** | 6-chapter guided walkthrough covering 1901–2025 rainfall, terrain & valley divides, lakes & lost-lake storage with SDG 6/11/13 sustainability co-benefits, an animated river journey to the Bay of Bengal, flood hotspots & bottlenecks, and urban pressure. |
+| **Cascade Simulator** | SCS Curve Number runoff & routed-volume simulator (`40–200 mm/day` or live Open-Meteo 7-day forecast), channel blockage testing, lake-depth slider (`0.5–2.0 m`), and **"What should we fix first?"** Top 10 intervention ranking (restore lost lake, clear bottleneck, de-silt reach). |
+| **Explorer** | Toggleable 17-layer map (with optional context layers off by default) featuring search, feature inspection, ward PNG report card export, upstream/downstream HydroRIVERS reach tracing, and sub-basin land-cover/DEM/population summaries. |
+| **Rain & Grievances** | 125-year rainfall statistics (1991–2020 LPA = 1,077.1 mm, El Niño / La Niña comparison) and Jan–Jun 2025 BBMP water/drain/lake grievance analysis across matched Vrishabhavati wards with one-click shareable ward PNG cards. |
+| **Sources** | Data provenance badges (`Observed`, `Derived`, `Estimated`, `Modelled`, `Reference`, `Reference / visual only`), Copernicus 30 m DEM transparency, honest ward grievance Spearman validation, and hydraulic calibration gaps. |
+
+Also includes top-bar **▶ Demo** (60 s auto-play tour) and **ಕನ್ನಡ / EN** language toggle for navigation, legends, and chapter titles.
 
 ---
 
@@ -34,18 +36,22 @@ All Vrishabhavati source datasets live in `Vrishabhavati-main/` (plus `Vrishabha
 | **River network & sea route** | `data_raw/hydrosheds/HydroRIVERS_v10_as_shp/` | `rivers.geojson` (17 reaches), `story.json` | Connected reach topology (`id -> next`) inside Vrishabhavati plus downstream path via Arkavathi & Cauvery. |
 | **Stormwater drains & typology** | `mod-foundation_primarydrains.geojson`, `mod-foundation_secondarydrains.geojson`, `mod-foundation_typology_analysis.geojson` | `primary_drains.geojson` (80), `secondary_drains.geojson` (176), `typology.geojson` (452) | Filtered to Vrishabhavati Valley (`VV_1`, `VV_2`). |
 | **Field-audit bottlenecks** | `mod_extra/form-1.csv`, `form-2.csv`, `form-3.csv` | `bottlenecks.geojson` (285) | Geolocated drain audits: stagnant water, solid waste in drains, obstructed culverts, and community flood history. |
-| **Lakes, ponds, wetlands & green cover** | `mod_extra/lakes_existing.geojson`, `lakes_lost.geojson`; `lakes.kml`, `bbmp lakes.kml`, `urban and rural lakes.kmz`, `ponds.kml`, `wetlands.kml`, `bbmp parks.kml`, `ecosensitive zones.kml` | `lakes_existing.geojson` (69), `lakes_lost.geojson` (54), `waterbodies.geojson` (180), `bbmp_lakes.geojson` (67), `ponds.geojson` (282), `wetlands.geojson` (48), `parks.geojson` (532), `ecosensitive.geojson` (1) | Captures both existing water bodies and lost/encroached lake beds. |
+| **Lakes, ponds, wetlands & green cover** | `mod_extra/lakes_existing.geojson`, `lakes_lost.geojson`; `lakes.kml`, `bbmp lakes.kml`, `urban and rural lakes.kmz`, `ponds.kml`, `wetlands.kml`, `bbmp parks.kml`, `ecosensitive zones.kml` | `lakes_existing.geojson` (69; 47 inside boundary = 248.79 ha, 371.23 ha w/ buffer), `lakes_lost.geojson` (54; 41 inside boundary = 224.16 ha, 304.30 ha w/ buffer), `wetlands.geojson` (48) | Overlap-deduplicated union areas: lost lakes strictly inside Vrishabhavati = **224.16 ha** (**2.24 billion litres** at assumed 1.0 m depth); including 1.3 km buffer = **304.30 ha** (3.04 billion litres). |
 | **Flood & vulnerability hotspots** | `flood prone.kml`, `culnerable.kml`, `slopes.kml` | `flood_prone.geojson` (40), `vulnerable.geojson` (89), `slopes.geojson` (125) | 25 flood-prone points and 75 vulnerable spots fall directly inside the valley boundary (rest in immediate buffer). |
 | **DEM, elevation & slopes** | `Vrishabhavati-main/copernicus_dem_30m.tif` (Copernicus GLO-30 30 m), `mod-foundation_DEM.tif` | `story.json`, `zonal.json`, `cascade.json`, `img/dem.png` | River elevation profile, sub-basin elevation/slope stats, and reach slopes are computed from **Copernicus GLO-30 (30 m) DEM**; `mod-foundation_DEM.tif` is retained strictly as a `Reference / visual only` hillshade overlay. |
-| **Rasters & zonal stats** | `tif1.tif` (ESA WorldCover 10 m), `data_raw/worldpop/ind_ppp_2020_1km_Aggregated_UNadj.tif`, `copernicus_dem_30m.tif` | `img/bounds.json`, `zonal.json` | Per-subbasin land-cover shares, WorldPop population totals, and Copernicus 30 m elevation/slope stats. |
-| **Rainfall (1901–2025)** | `rainfall.csv` | `rain_summary.json` | 125-year monthly/annual series with 1991–2020 LPA (`1,077.1 mm`) and El Niño / La Niña flags. |
-| **Wards & BBMP grievances** | `mod_extra/gba_wards.geojson`, `grievnace.csv` | `wards.geojson` (204), `grievances_summary.json` | 126,974 total complaints (Jan–Jun 2025); 6,352 water/drain/lake complaints; 24 matched Vrishabhavati wards. |
-| **Cascade network graph** | Derived from `rivers`, `copernicus_dem_30m.tif`, `tif1.tif`, `bottlenecks`, `flood_prone`, `vulnerable`, `lakes_existing`, `lakes_lost`, `typology`, `wards` | `cascade.json` | Reach-level hydrological & field-audit attributes for the non-saturating **AQUA CASCADE** prioritisation index. |
+| **Rasters & zonal stats** | `tif1.tif` (ESA WorldCover 10 m), `data_raw/worldpop/ind_ppp_2020_1km_Aggregated_UNadj.tif`, `copernicus_dem_30m.tif` | `img/bounds.json`, `zonal.json`, `cascade.json` | Per-subbasin land-cover shares, WorldPop population, Copernicus 30 m elevation/slope, and area-weighted **SCS Curve Numbers** (HSG C, AMC II assumptions). |
+| **Rainfall & live forecast** | `rainfall.csv` + Open-Meteo `/v1/forecast` (live browser fetch, cached offline) | `rain_summary.json` | 125-year monthly/annual series with 1991–2020 LPA (`1,077.1 mm`), plus live 7-day forecast at `12.95°N, 77.50°E`. |
+| **Wards & BBMP grievances** | `mod_extra/gba_wards.geojson`, `grievnace.csv` | `wards.geojson` (204), `grievances_summary.json`, `validation.json` | 126,974 total complaints (Jan–Jun 2025); 6,352 water/drain/lake complaints; 27 Vrishabhavati wards matched for Spearman validation. |
+| **Cascade network graph** | Derived from `rivers`, `copernicus_dem_30m.tif`, `tif1.tif`, `bottlenecks`, `flood_prone`, `vulnerable`, `lakes_existing`, `lakes_lost`, `typology`, `wards` | `cascade.json` | SCS-CN runoff depth/volume, downstream routed volume (litres & 24h m³/s eq.), lake-restoration storage, and Top 10 intervention ranking. |
 
-### Known Data Limitations
+### Known Data Limitations & Validation
 - `mod-foundation_DEM.tif` is a 4-band visual RGBA hillshade (`Reference / visual only`), not elevation in metres; all elevation and slope figures use **Copernicus GLO-30 (30 m) DEM**.
 - `rainfall.csv` is a city-wide monthly series (no per-station daily storm gauges or live water-level sensors).
-- `cascade.json` drives an **uncalibrated rule-based prioritisation index**, not a calibrated hydraulic flood-depth model; 8 of 17 outer reaches lie outside the BBMP drain/field-audit footprint and are flagged `"No audit data"`.
+- `cascade.json` uses **uncalibrated SCS Curve Number physics** (HSG C, AMC II assumptions; outer reaches outside `tif1.tif` use assumed CN = 82) and is not a calibrated hydraulic flood-depth model.
+- **Ward grievance validation (`validation.json`):** Across 27 matched Vrishabhavati wards, Spearman rank correlation between the SCS-CN index and BBMP water/drain complaints (Jan–Jun 2025) is `ρ = -0.584` (`p = 0.0014`) raw, `ρ = -0.306` (`p = 0.12`) per km², and `ρ = -0.755` (`p = 0.0`) per 10k population — reported honestly without tuning because downstream reaches accumulate higher runoff volumes while Jan–Jun portal complaints cluster in denser central wards.
+
+### Roadmap (Out of Scope for Static Site)
+- **Citizen flood/drainage report form:** Out of scope for this static site (requires an authenticated backend & database to store and moderate submissions); planned as a future API-backed phase.
 
 ---
 
@@ -127,3 +133,7 @@ lu/
 │   └── e2e.py               # Headless Chromium smoke test
 └── README.md
 ```
+
+---
+
+Bengaluru's lost lakes could have held about 2.24 billion litres. Here's where to restore them first.

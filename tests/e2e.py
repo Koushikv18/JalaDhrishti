@@ -73,6 +73,12 @@ with sync_playwright() as p:
     pg.dispatch_event("#yr", "input")
     check("1950:" in pg.inner_text("#yr-label"), "ch1: slider updates year label to 1950")
 
+    # Chapter 3: Lost-lake storage + Sustainability SDG panel
+    pg.click(".steps button[data-k='2']")
+    pg.wait_for_selector("#st-depth")
+    check("Lost lakes could have held about" in pg.inner_text("#st-lost-headline"), "ch3: shows lost-lake storage KPI")
+    check("135 L/person/day" in pg.inner_text("#st-sdg") and "SDG 6" in pg.inner_text("#st-sdg"), "ch3: shows sustainability people-days and SDG 6/11/13")
+
     # Chapter 4: Vrishabhavati droplet journey
     pg.click(".steps button[data-k='3']")
     pg.wait_for_selector("#jplay")
@@ -114,13 +120,20 @@ with sync_playwright() as p:
     check("1,26,974" in pg.inner_text("#panel") or "126,974" in pg.inner_text("#panel"), "review: displays BBMP grievance totals")
     check("6,352" in pg.inner_text("#panel"), "review: displays water/drain/lake complaint count")
 
-    # Cascade Simulator: non-saturating gradient + distinct Critical vs High classes + No audit data flag
+    # Cascade Simulator: SCS-CN physics, Top 10 interventions, forecast fallback, non-saturating tiers + No audit data flag
     pg.click("#nav button[data-view='cascade']")
     pg.wait_for_selector("#c-rain", timeout=5000)
     txt90 = pg.inner_text("#c-out")
+    check("ML" in txt90 and "m³/s" in txt90, "cascade: reports SCS-CN runoff volumes (ML) and 24h m3/s equivalent")
+    check("What should we fix first?" in txt90 and pg.locator("#c-out input[data-fix]").count() >= 5, "cascade: renders Top 10 interventions ranking with toggles")
     check("100/100" not in txt90, "cascade: no reach saturates to 100/100 at 90 mm/day")
     check("No audit data" in txt90 or "no BBMP drain/field-audit coverage" in txt90, "cascade: flags unaudited reaches explicitly")
     check(pg.locator("#c-out .tier.crit").count() >= 1 and pg.locator("#c-out .tier.high").count() >= 1, "cascade: Critical and High tiers have distinct classes")
+    pg.click("#c-out input[data-fix] >> nth=0")
+    check("Active fixes (1):" in pg.inner_text("#c-out"), "cascade: toggling intervention shows baseline vs after comparison")
+    pg.click("#c-forecast-btn")
+    pg.wait_for_selector("#c-forecast-box .notice", timeout=5000)
+    check("Forecast unavailable" in pg.inner_text("#c-forecast-box") or "Forecast " in pg.inner_text("#c-forecast-box"), "cascade: forecast button handles offline/live mode cleanly")
     pg.fill("#c-rain", "200")
     pg.dispatch_event("#c-rain", "input")
     txt200 = pg.inner_text("#c-out")
@@ -131,6 +144,15 @@ with sync_playwright() as p:
     pg.wait_for_selector("#panel details", timeout=5000)
     src_txt = pg.inner_text("#panel")
     check("Copernicus GLO-30" in src_txt and "Reference / visual only" in src_txt, "sources: clarifies Copernicus DEM vs visual hillshade")
+    check("Validation (grievances vs index)" in src_txt and "Spearman rank correlation" in src_txt, "sources: displays grievance Spearman validation honestly")
+
+    # Step F extras: Kannada toggle + demo start/stop
+    pg.click("#lang-btn")
+    check("ಕಣಿವೆ ಕಥೆ" in pg.inner_text("#nav button[data-view='journey']"), "i18n: Kannada toggle updates nav")
+    pg.click("#lang-btn")
+    pg.click("#demo-btn")
+    check("Stop Demo" in pg.inner_text("#demo-btn"), "demo: auto-play starts cleanly")
+    pg.click("#demo-btn")
     b.close()
 
 print("\nconsole/page errors:", errors or "none")

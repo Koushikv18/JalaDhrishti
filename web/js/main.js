@@ -1,14 +1,28 @@
 import { loadJSON, esc, buildTopology, upstreamLevels, downstreamIds, lineFC, weightedStats, upstreamWatersheds } from './data.js';
 import { LAYERS, THEMES, addLayer, layerIds, setOpacity } from './layers.js';
 import { renderStory, stopStory } from './story.js';
-import { renderReview, renderCascade, featureCard, destroyCharts, reachCard, watershedCard } from './panels.js';
+import { renderReview, renderCascade, downloadWardCard, featureCard, destroyCharts, reachCard, watershedCard } from './panels.js';
 
 const BOUNDS = [[77.38, 12.85], [77.61, 13.05]]; // Vrishabhavati valley extent
 const panel = document.getElementById('panel');
 const note = document.getElementById('map-note');
 const loaded = new Map();
-const state = { view: 'journey', chapter: 0 };
+const state = { view: 'journey', chapter: 0, lang: 'en' };
 let story = null;
+let demoTimer = null;
+
+const I18N = {
+  en: {
+    journey: 'Valley Story', cascade: 'Cascade Simulator', explorer: 'Explorer', review: 'Rain & Grievances', sources: 'Sources',
+    themes: ['Basin & terrain', 'Drains & typology', 'Lakes & wetlands', 'Flood & vulnerability', 'Context (optional)'],
+    langBtn: 'ಕನ್ನಡ',
+  },
+  kn: {
+    journey: 'ಕಣಿವೆ ಕಥೆ', cascade: 'ಪ್ರವಾಹ ಸಿಮ್ಯುಲೇಟರ್', explorer: 'ನಕ್ಷೆ ಅನ್ವೇಷಕ', review: 'ಮಳೆ ಮತ್ತು ದೂರುಗಳು', sources: 'ಮೂಲಗಳು',
+    themes: ['ಕಣಿವೆ ಮತ್ತು ಭೂಪ್ರದೇಶ', 'ಕಾಲುವೆಗಳು', 'ಕೆರೆಗಳು ಮತ್ತು ತೇವಭೂಮಿ', 'ಪ್ರವಾಹ ತಾಣಗಳು', 'ಇತರ ಪದರಗಳು'],
+    langBtn: 'EN',
+  },
+};
 
 const map = new maplibregl.Map({
   container: 'map', style: 'https://tiles.openfreemap.org/styles/liberty',
@@ -56,7 +70,14 @@ map.on('load', async () => {
 });
 
 // ---- views -----------------------------------------------------------------------------
-function setView(v) {
+function stopDemo() {
+  if (demoTimer) { clearTimeout(demoTimer); demoTimer = null; }
+  const db = document.getElementById('demo-btn');
+  if (db) db.textContent = '▶ Demo';
+}
+
+function setView(v, keepDemo = false) {
+  if (!keepDemo) stopDemo();
   state.view = v;
   stopStory(); destroyCharts(); story = null; clearTrace();
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
@@ -72,6 +93,41 @@ function setView(v) {
 }
 document.getElementById('nav').onclick = e => e.target.dataset.view && setView(e.target.dataset.view);
 addEventListener('keydown', e => { if (state.view === 'journey' && story?.keys && !/INPUT|TEXTAREA/.test(e.target.tagName)) story.keys(e); });
+
+function applyLang() {
+  const dict = I18N[state.lang];
+  document.querySelectorAll('#nav button').forEach(b => { if (dict[b.dataset.view]) b.textContent = dict[b.dataset.view]; });
+  document.getElementById('lang-btn').textContent = dict.langBtn;
+  buildLayerPanel();
+  if (state.view === 'journey') renderStory(panel, api);
+}
+document.getElementById('lang-btn').onclick = () => {
+  state.lang = state.lang === 'en' ? 'kn' : 'en';
+  applyLang();
+};
+
+document.getElementById('demo-btn').onclick = () => {
+  if (demoTimer) { stopDemo(); return; }
+  const db = document.getElementById('demo-btn');
+  db.textContent = '⏹ Stop Demo';
+  const steps = [
+    [0, () => { state.chapter = 0; setView('journey', true); }],
+    [9000, () => { state.chapter = 2; setView('journey', true); }],
+    [9000, () => { state.chapter = 3; setView('journey', true); setTimeout(() => document.getElementById('jplay')?.click(), 400); }],
+    [14000, () => { setView('cascade', true); }],
+    [9000, () => { const r = document.getElementById('c-rain'); if (r) { r.value = '130'; r.dispatchEvent(new Event('input')); } }],
+    [9000, () => { const cb = document.querySelector('#c-out input[data-fix]'); if (cb) cb.click(); }],
+    [10000, () => { stopDemo(); }],
+  ];
+  let idx = 0;
+  const nextStep = () => {
+    if (idx >= steps.length) { stopDemo(); return; }
+    steps[idx][1]();
+    idx++;
+    if (idx < steps.length) demoTimer = setTimeout(nextStep, steps[idx][0]);
+  };
+  nextStep();
+};
 
 async function renderSources() {
   const v = await loadJSON('validation.json');
@@ -103,7 +159,7 @@ function buildLayerPanel() {
   const box = document.getElementById('layer-panel');
   box.innerHTML = `<label class="lrow"><input type="radio" name="base" value="map" checked> Map</label>
     <label class="lrow"><input type="radio" name="base" value="sat"> Satellite</label>` +
-    THEMES.map(t => `<div class="theme">${t}</div>` + LAYERS.filter(L => L.theme === t).map(L => {
+    THEMES.map((t, ti) => `<div class="theme">${esc(I18N[state.lang].themes[ti] || t)}</div>` + LAYERS.filter(L => L.theme === t).map(L => {
       const ok = loaded.has(L.id);
       const badgeText = L.provLabel || L.prov;
       return `<div class="lrow ${ok ? '' : 'off'}" data-id="${L.id}"><input type="checkbox" ${ok ? '' : 'disabled'} ${ok && map.getLayoutProperty(L.id, 'visibility') === 'visible' ? 'checked' : ''}>
@@ -191,6 +247,13 @@ function wireInteractions() {
     if (state.view === 'explorer' && L.id === 'watersheds') return selectWatershed(hit, includeUp);
     clearTrace();
     box.innerHTML = featureCard(L, hit.properties);
+    box.querySelector('#feat-ward-png')?.addEventListener('click', () => downloadWardCard({
+      ward: hit.properties.name,
+      water_drain: hit.properties.water_complaints,
+      total: hit.properties.total_complaints,
+      closed_pct: '–',
+      corporation: hit.properties.corporation || 'BBMP / GBA',
+    }));
   });
   ids.forEach(id => { map.on('mouseenter', id, () => (map.getCanvas().style.cursor = 'pointer')); map.on('mouseleave', id, () => (map.getCanvas().style.cursor = '')); });
 }

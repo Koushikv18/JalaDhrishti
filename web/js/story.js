@@ -4,6 +4,15 @@ import { barChart, destroyCharts, track } from './panels.js';
 
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+export const CHAPTER_TITLES_KN = [
+  '೧ · ಮಳೆ ಬೀಳುತ್ತದೆ (1901–2025)',
+  '೨ · ಭೂಪ್ರದೇಶ ಮತ್ತು ಕಣಿವೆ ವಿಭಜನೆ',
+  '೩ · ಕೆರೆಗಳು ಮತ್ತು ಮಳೆನೀರು ಕಾಲುವೆಗಳು',
+  '೪ · ವೃಷಭಾವತಿ ನದಿ ಪಥ',
+  '೫ · ಪ್ರವಾಹ ತಾಣಗಳು ಮತ್ತು ತಡೆಗಳು',
+  '೬ · ನಗರ ಒತ್ತಡ ಮತ್ತು ದೂರುಗಳು',
+];
+
 const CHAPTERS = [
   { title: '1 · Rain falls (1901–2025)', layers: ['basin', 'lakes_existing', 'lakes_lost'], camera: { pitch: 0, bearing: 0 },
     text: 'Monsoon and pre-monsoon storms across Bengaluru feed the Vrishabhavati valley. Over 125 years (1901–2025), rainfall averages 1,077 mm/yr (1991–2020 LPA), with intense spikes that overwhelm urban drains.' },
@@ -48,9 +57,10 @@ export async function renderStory(el, api) {
   function draw() {
     stopStory();
     const c = CHAPTERS[i];
+    const title = api.state.lang === 'kn' ? CHAPTER_TITLES_KN[i] : c.title;
     const missing = (c.needs || []).filter(id => !api.available(id));
     el.innerHTML = `<div class="steps">${CHAPTERS.map((_, k) => `<button data-k="${k}" class="${k < i ? 'done' : k === i ? 'cur' : ''}" aria-label="Chapter ${k + 1}"></button>`).join('')}</div>
-      <h2>${esc(c.title)}</h2><p>${esc(c.text)}</p>
+      <h2>${esc(title)}</h2><p>${esc(c.text)}</p>
       ${missing.length ? `<div class="notice">Map data not built yet (${missing.map(esc).join(', ')}).</div>` : ''}
       <div id="ch-body"></div>
       <div class="navrow"><button id="prev" ${i === 0 ? 'disabled' : ''}>← Previous</button><button id="next" ${i === CHAPTERS.length - 1 ? 'disabled' : ''}>Next →</button></div>`;
