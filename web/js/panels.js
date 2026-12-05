@@ -851,11 +851,24 @@ function istDateStr(isoUtc) {
   return ist.toISOString().slice(0, 10);
 }
 
+async function fetchJsonTimeout(url, timeoutMs = 8000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { signal: ctrl.signal });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return await resp.json();
+  } catch (err) {
+    if (err?.name === 'AbortError') throw new Error('Request timed out');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchMetNoStation(st) {
   const url = `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${st.lat}&lon=${st.lon}`;
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`Weather API HTTP ${resp.status}`);
-  const json = await resp.json();
+  const json = await fetchJsonTimeout(url, 8000);
   const ts = json?.properties?.timeseries;
   if (!Array.isArray(ts) || !ts.length) throw new Error('Empty forecast series');
   const byDay = new Map();
@@ -864,10 +877,10 @@ async function fetchMetNoStation(st) {
     const day = istDateStr(row.time);
     const h1 = row.data?.next_1_hours?.details?.precipitation_amount;
     const h6 = row.data?.next_6_hours?.details?.precipitation_amount;
-    if (typeof h1 === 'number') {
+    if (typeof h1 === 'number' && Number.isFinite(h1)) {
       if (h1 > peakHrMm) { peakHrMm = h1; peakHrTime = row.time; }
       byDay.set(day, (byDay.get(day) || 0) + h1);
-    } else if (typeof h6 === 'number') {
+    } else if (typeof h6 === 'number' && Number.isFinite(h6)) {
       const hr = new Date(row.time).getUTCHours();
       if (hr % 6 === 0) byDay.set(day, (byDay.get(day) || 0) + h6);
     }
@@ -886,14 +899,12 @@ async function fetchOpenMeteoFallback() {
   const lats = SUBVALLEY_STATIONS.map(s => s.lat).join(',');
   const lons = SUBVALLEY_STATIONS.map(s => s.lon).join(',');
   const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}&hourly=precipitation&daily=precipitation_sum&timezone=Asia%2FKolkata&forecast_days=7`;
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`Open-Meteo HTTP ${resp.status}`);
-  const json = await resp.json();
+  const json = await fetchJsonTimeout(url, 8000);
   const list = Array.isArray(json) ? json : [json];
   return SUBVALLEY_STATIONS.map((st, idx) => {
     const item = list[idx] || list[0];
-    const hrs = item?.hourly?.precipitation || [];
-    const peakHrMm = hrs.length ? Math.max(...hrs.filter(v => typeof v === 'number')) : 0;
+    const numHrs = (item?.hourly?.precipitation || []).filter(v => typeof v === 'number' && Number.isFinite(v));
+    const peakHrMm = numHrs.length ? Math.max(...numHrs) : 0;
     const dailyTime = item?.daily?.time || [];
     const dailySum = item?.daily?.precipitation_sum || [];
     return {
