@@ -17,7 +17,7 @@ The dashboard brings together valley boundaries, stormwater drains (Raja Kaluves
 | View | Purpose |
 | --- | --- |
 | **Valley Story** | 6-chapter guided walkthrough: 1901–2025 rainfall inspector, terrain & valley divides (NNE–SSW ridge, North arrow, symbol labels), lakes & lost-lake storage with SDG 6/11/13 sustainability co-benefits, Chaikin-smoothed river journey with animated flow & sea waypoints, flood hotspots & bottlenecks, and 24-ward grievance choropleth. |
-| **Cascade Simulator** | Plain-language SCS Curve Number runoff & routed-volume simulator (`40–200 mm/day` or live Open-Meteo 7-day forecast), baseline vs scenario comparison, hop-by-hop blockage highlights, lake-depth slider (`0.5–2.0 m`), and **"What should we fix first?"** Top 10 intervention ranking. |
+| **Cascade Simulator** | Plain-language SCS Curve Number simulator (`40–200 mm/day` or live Open-Meteo 7-day forecast) splitting **conveyance / routed downstream volume** (`ML`, `m³/s`, priority) from **local waterlogging risk** (area-normalised physical drivers), plus baseline vs scenario comparison, hop-by-hop blockage highlights, lake-depth slider (`0.5–2.0 m`), and **"What should we fix first?"** Top 10 ranking. |
 | **Explorer** | Preset investigative lenses (*Where does it flood?*, *Which lakes are lost?*, *Where are drains blocked?*, *What does my area drain into?*), click-anywhere nearest drain/lake/ward/flood/sub-basin report, reusable visible-layer legend, raw layers under *Advanced layers*, and upstream/downstream HydroRIVERS reach tracing. |
 | **Rain & Grievances** | Analytical comparison view: El Niño / La Niña / Neutral rainfall comparison (`1901–2025`), dual-axis monthly rain normal vs Jan–Jun 2025 water/drain complaints, and per-area ranked Vrishabhavati ward table with shareable PNG report cards. |
 | **Sources** | Formatted source cards with verified links (`rel="noopener noreferrer"`), project-team file attribution, provenance badges, Copernicus 30 m DEM transparency, and honest ward grievance Spearman validation. |
@@ -41,14 +41,14 @@ All Vrishabhavati source datasets live in `Vrishabhavati-main/` (plus `Vrishabha
 | **DEM, elevation & slopes** | `Vrishabhavati-main/copernicus_dem_30m.tif` (Copernicus GLO-30 30 m), `mod-foundation_DEM.tif` | `story.json`, `zonal.json`, `cascade.json`, `img/dem.png` | River elevation profile, sub-basin elevation/slope stats, and reach slopes are computed from **Copernicus GLO-30 (30 m) DEM**; `mod-foundation_DEM.tif` is retained strictly as a `Reference / visual only` hillshade overlay. |
 | **Rasters & zonal stats** | `tif1.tif` (ESA WorldCover 10 m), `data_raw/worldpop/ind_ppp_2020_1km_Aggregated_UNadj.tif`, `copernicus_dem_30m.tif` | `img/bounds.json`, `zonal.json`, `cascade.json` | Per-subbasin land-cover shares, WorldPop population, Copernicus 30 m elevation/slope, and area-weighted **SCS Curve Numbers** (HSG C, AMC II assumptions). |
 | **Rainfall & live forecast** | `rainfall.csv` + Open-Meteo `/v1/forecast` (live browser fetch, cached offline) | `rain_summary.json` | 125-year monthly/annual series with 1991–2020 LPA (`1,077.1 mm`), plus live 7-day forecast at `12.95°N, 77.50°E`. |
-| **Wards & BBMP grievances** | `mod_extra/gba_wards.geojson`, `grievnace.csv` | `wards.geojson` (204), `grievances_summary.json`, `validation.json` | 126,974 total complaints (Jan–Jun 2025); 6,352 water/drain/lake complaints; 27 Vrishabhavati wards matched for Spearman validation. |
-| **Cascade network graph** | Derived from `rivers`, `copernicus_dem_30m.tif`, `tif1.tif`, `bottlenecks`, `flood_prone`, `vulnerable`, `lakes_existing`, `lakes_lost`, `typology`, `wards` | `cascade.json` | SCS-CN runoff depth/volume, downstream routed volume (litres & 24h m³/s eq.), lake-restoration storage, and Top 10 intervention ranking. |
+| **Wards & BBMP grievances** | `mod_extra/gba_wards.geojson`, `grievnace.csv` | `wards.geojson` (204), `grievances_summary.json`, `validation.json` | 126,974 total complaints (Jan–Jun 2025); 6,352 water/drain/lake complaints (2,981 in May–Jun onset); 38 inside-Vrishabhavati wards (27 intersecting river reaches) used in Spearman validation. |
+| **Cascade network graph** | Derived from `rivers`, `copernicus_dem_30m.tif`, `tif1.tif`, `bottlenecks`, `flood_prone`, `vulnerable`, `lakes_existing`, `lakes_lost`, `typology`, `wards` | `cascade.json` | SCS-CN runoff depth/volume, downstream routed volume (litres & 24h m³/s eq.), area-normalised `local_risk_index`, lake-restoration storage, and Top 10 intervention ranking. |
 
 ### Known Data Limitations & Validation
 - `mod-foundation_DEM.tif` is a 4-band visual RGBA hillshade (`Reference / visual only`), not elevation in metres; all elevation and slope figures use **Copernicus GLO-30 (30 m) DEM**.
 - `rainfall.csv` is a city-wide monthly series (no per-station daily storm gauges or live water-level sensors).
 - `cascade.json` uses **uncalibrated SCS Curve Number physics** (HSG C, AMC II assumptions; outer reaches outside `tif1.tif` use assumed CN = 82) and is not a calibrated hydraulic flood-depth model.
-- **Ward grievance validation (`validation.json`):** Across 27 matched Vrishabhavati wards, Spearman rank correlation between the SCS-CN index and BBMP water/drain complaints (Jan–Jun 2025) is `ρ = -0.584` (`p = 0.0014`) raw, `ρ = -0.306` (`p = 0.12`) per km², and `ρ = -0.755` (`p = 0.0`) per 10k population — reported honestly without tuning because downstream reaches accumulate higher runoff volumes while Jan–Jun portal complaints cluster in denser central wards.
+- **Ward grievance validation (`validation.json`):** The SCS-CN **routed conveyance index** (`n = 27` reach-intersecting wards) correlates negatively with BBMP water/drain complaints (Jan–Jun 2025: `ρ = -0.584, p = 0.0014` raw; `ρ = -0.306, p = 0.12` per km²; `ρ = -0.755, p = 0.0` per 10k pop; May–Jun onset: `ρ = -0.536, p = 0.004` raw; `ρ = -0.292, p = 0.1397` per km²; `ρ = -0.572, p = 0.0018` per 10k pop) because downstream reaches accumulate large peri-urban catchments while portal reporting clusters in dense central headwater wards. Splitting out an un-tuned **local waterlogging risk index** (`n = 38` matched inside-Vrishabhavati wards, built strictly from area-normalised local drivers) removes that negative bias, **but still does not validate against BBMP portal complaints** (Jan–Jun 2025: `ρ = 0.004, p = 0.9814` raw; `ρ = -0.019, p = 0.9102` per km²; `ρ = -0.101, p = 0.5481` per 10k pop; May–Jun monsoon onset: `ρ = 0.022, p = 0.898` raw; `ρ = 0.065, p = 0.6983` per km²; `ρ = -0.09, p = 0.5902` per 10k pop; individual drivers `|ρ| <= 0.26, all p > 0.11`). Outer southern wards file heavy street-drain complaints where Raja Kaluve audit points and KML flood polygons are sparse.
 
 ### Roadmap (Out of Scope for Static Site)
 - **Citizen flood/drainage report form:** Out of scope for this static site (requires an authenticated backend & database to store and moderate submissions); planned as a future API-backed phase.
@@ -60,7 +60,7 @@ All Vrishabhavati source datasets live in `Vrishabhavati-main/` (plus `Vrishabha
 | Layer | Technologies |
 | --- | --- |
 | **Frontend UI & Maps** | Vanilla HTML5, CSS3, ES Modules (`web/index.html`, `web/css/app.css`, `web/js/`), [MapLibre GL JS](https://maplibre.org/) `4.7.1`, [Chart.js](https://www.chartjs.org/) `4.4.1`, OpenFreeMap Liberty basemap, Esri World Imagery |
-| **Data Pipeline (Backend)** | Python 3 (`.venv`), `pandas`, `numpy`, `shapely`, `rasterio`, `pyproj`, `pyshp` (`shapefile`), `Pillow`, `scipy` (see [pipeline/requirements.txt](file:///c:/Users/koush/OneDrive/Desktop/lu/pipeline/requirements.txt)) |
+| **Data Pipeline (Backend)** | Python 3 (`.venv`), `pandas`, `numpy`, `shapely`, `rasterio`, `pyproj`, `pyshp` (`shapefile`), `Pillow`, `scipy` (see [pipeline/requirements.txt](pipeline/requirements.txt)) |
 | **Testing** | Python + Playwright headless Chromium (`tests/e2e.py`) |
 
 ---
@@ -115,7 +115,7 @@ Requires `playwright` (with Chromium installed) and `npm` (for local caching of 
 ## Repository Structure
 
 ```text
-lu/
+JalaDhrishti/
 ├── Vrishabhavati-main/      # Raw KML/KMZ, GeoJSON, GeoTIFF, CSV datasets + mod_extra/
 ├── data_raw/                # Reference HydroSHEDS shapefiles and WorldPop raster
 ├── pipeline/
