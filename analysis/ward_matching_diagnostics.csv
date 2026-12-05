@@ -1,0 +1,45 @@
+ward_id,name,clean_name,in_vrishabhavati,area_km2,water_complaints,total_complaints
+49,49 - Uttarahalli,uttarahalli,True,2.157,98,2072
+48,48 - Vasanthapura,vasanthapura,True,1.58,94,1566
+20,20 - Hemmigepura,hemmigepura,True,15.226,69,2415
+14,14 - Herohalli,herohalli,True,1.494,66,1446
+19,19 - Kengeri,kengeri,True,1.682,41,1028
+45,45 - Konanakunte,konanakunte,True,1.65,37,1047
+32,32 - Laggere,laggere,True,0.51,28,525
+55,55 - Puttenahalli,puttenahalli,True,1.038,26,475
+46,46 - Yelachenahalli,yelachenahalli,True,0.918,26,1184
+42,42 - Sunkenahalli,sunkenahalli,True,1.566,26,618
+7,7 - Byrasandra,byrasandra,True,1.144,17,421
+83,83 - Hampi Nagar,hampi nagar,True,0.904,15,598
+38,38 - Nandini Layout,nandini layout,True,0.373,12,360
+110,110 - Chikkalasandra,chikkalasandra,True,0.384,12,341
+84,84 - Hosahalli,hosahalli,True,0.628,11,318
+8,8 - Hegganahalli,hegganahalli,True,0.879,11,436
+3,3 - Kumaraswamy Layout,kumaraswamy layout,True,0.284,10,899
+76,76 - Moodalapalya,moodalapalya,True,0.401,9,139
+16,16 - Sarakki,sarakki,True,0.679,9,688
+53,53 - Jaraganahalli,jaraganahalli,True,0.867,8,278
+53,53 - Rayapuram,rayapuram,True,0.206,8,93
+48,48 - Azad Nagar,azad nagar,True,0.407,8,215
+4,4 - Banashankari Temple Ward,banashankari temple ward,True,0.397,6,381
+41,41 - Nagapura,nagapura,True,0.968,6,552
+3,3 - Vasanth Nagar,vasanth nagar,True,1.946,6,321
+53,53 - Malleshwaram,malleshwaram,True,2.141,6,490
+51,51 - Rajamahal,rajamahal,True,2.434,5,237
+52,52 - Padarayanapura,padarayanapura,True,0.233,5,90
+63,63 - Okalipuram,okalipuram,True,0.423,4,96
+69,69 - Agrahara Dasarahalli,agrahara dasarahalli,True,0.522,4,124
+77,77 - Maruthi Mandira Ward,maruthi mandira ward,True,0.553,3,204
+40,40 - Mahalakshmipuram,mahalakshmipuram,True,0.521,3,311
+68,68 - Kamakshipalya,kamakshipalya,True,0.67,2,201
+112,112 - Hosakerehalli,hosakerehalli,True,0.644,2,341
+72,72 - Kaveripura,kaveripura,True,1.014,1,213
+39,39 - Gottigere,gottigere,False,2.061,60,1866
+58,58 - Arakere,arakere,False,1.262,50,1035
+2,2 - Chokkasandra,chokkasandra,False,1.089,12,458
+2,2 - Jayamahal,jayamahal,False,1.424,11,185
+11,11 - Jayanagar East,jayanagar east,False,0.462,8,444
+1,1 - Ramaswamy Palya,ramaswamy palya,False,0.701,7,197
+60,60 - Jalahalli,jalahalli,False,1.972,7,234
+54,54 - Gangenahalli,gangenahalli,False,1.079,3,153
+48,48 - Mathikere,mathikere,False,0.67,2,269

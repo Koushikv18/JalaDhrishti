@@ -67,12 +67,14 @@ with sync_playwright() as p:
     has_clutter = pg.evaluate("Boolean(document.querySelector(\"#layer-panel .lrow[data-id='parks'], #layer-panel .lrow[data-id='ecosensitive'], #layer-panel .lrow[data-id='worldcover']\"))")
     check(not has_clutter, "Low-value clutter layers removed from Explorer")
 
-    # Chapter 1: Rainfall (no play animation button)
+    # Chapter 1: Rainfall (no play animation button) + monthly breakdown
     check("1,077" in pg.inner_text("#panel"), "ch1: shows Vrishabhavati 1991-2020 LPA (1,077.1 mm)")
     check(pg.locator("#play").count() == 0, "ch1: Play 1901-2025 rainfall animation button removed")
+    check("May = 315" in pg.inner_text("#yr-mo-note"), "ch1: shows May 2025 monthly spike (315.0 mm)")
     pg.fill("#yr", "1950")
     pg.dispatch_event("#yr", "input")
     check("1950:" in pg.inner_text("#yr-label"), "ch1: slider updates year label to 1950")
+    check(pg.evaluate("!jala.map.getSource('ch1-rain-basin') && !jala.map.getSource('ch1-still-lakes')"), "ch1: map restored to static current view")
 
     # Chapter 2: Terrain & valley divides
     pg.click(".steps button[data-k='1']")
@@ -155,6 +157,10 @@ with sync_playwright() as p:
     pg.click("#c-forecast-btn")
     pg.wait_for_selector("#c-forecast-box .notice", timeout=5000)
     check("Forecast unavailable" in pg.inner_text("#c-forecast-box") or "Forecast " in pg.inner_text("#c-forecast-box"), "cascade: forecast button handles offline/live mode cleanly")
+    pg.click("#c-sensors-details summary")
+    pg.click(".sensor-btn[data-reach='41350007']")
+    check(pg.evaluate("document.getElementById('c-block').value === '41350007' && jala.map.getSource('cascade-hops')._data.features.length >= 1"), "cascade: chokepoint sensor alert triggers downstream hop cascade")
+    pg.click(".sensor-btn[data-reach='']")
     pg.fill("#c-rain", "200")
     pg.dispatch_event("#c-rain", "input")
     txt200 = pg.inner_text("#c-out")

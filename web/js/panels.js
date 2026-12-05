@@ -302,23 +302,110 @@ function buildCandidates(casc) {
   return out;
 }
 
-const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast?latitude=12.95&longitude=77.50&daily=precipitation_sum&timezone=Asia%2FKolkata&forecast_days=7';
-const FORECAST_CACHE_KEY = 'aqua_openmeteo_v1';
+const SUBVALLEY_STATIONS = [
+  { id: 'peenya', name: 'Peenya (Upper VV_1)', lat: 13.028, lon: 77.519, reachId: 41350008 },
+  { id: 'rajajinagar', name: 'Rajajinagar', lat: 12.960, lon: 77.544, reachId: 41350008 },
+  { id: 'nayandahalli', name: 'Nayandahalli', lat: 12.935, lon: 77.527, reachId: 41350007 },
+  { id: 'kengeri', name: 'Kengeri (Lower VV_2)', lat: 12.902, lon: 77.481, reachId: 41350665 },
+];
+const FORECAST_CACHE_KEY = 'aqua_subvalley_forecast_v2';
+
+function istDateStr(isoUtc) {
+  const d = new Date(isoUtc);
+  const ist = new Date(d.getTime() + 5.5 * 3600 * 1000);
+  return ist.toISOString().slice(0, 10);
+}
+
+async function fetchMetNoStation(st) {
+  const url = `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${st.lat}&lon=${st.lon}`;
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`MET Norway HTTP ${resp.status}`);
+  const json = await resp.json();
+  const ts = json?.properties?.timeseries;
+  if (!Array.isArray(ts) || !ts.length) throw new Error('Empty MET Norway timeseries');
+
+  const byDay = new Map();
+  let peakHrMm = 0;
+  let peakHrTime = null;
+  for (const row of ts) {
+    const day = istDateStr(row.time);
+    const h1 = row.data?.next_1_hours?.details?.precipitation_amount;
+    const h6 = row.data?.next_6_hours?.details?.precipitation_amount;
+    if (typeof h1 === 'number') {
+      if (h1 > peakHrMm) { peakHrMm = h1; peakHrTime = row.time; }
+      byDay.set(day, (byDay.get(day) || 0) + h1);
+    } else if (typeof h6 === 'number') {
+      // Only add 6h blocks on 6h boundaries beyond hourly range
+      const hr = new Date(row.time).getUTCHours();
+      if (hr % 6 === 0) byDay.set(day, (byDay.get(day) || 0) + h6);
+    }
+  }
+  const days = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(0, 7);
+  return {
+    id: st.id, name: st.name, reachId: st.reachId,
+    peakHrMm: Math.round(peakHrMm * 10) / 10,
+    peakHrTime,
+    tomorrowMm: Math.round((days[1]?.[1] ?? days[0]?.[1] ?? 0) * 10) / 10,
+    dailyTime: days.map(d => d[0]),
+    dailySum: days.map(d => Math.round(d[1] * 10) / 10),
+  };
+}
+
+async function fetchOpenMeteoFallback() {
+  const lats = SUBVALLEY_STATIONS.map(s => s.lat).join(',');
+  const lons = SUBVALLEY_STATIONS.map(s => s.lon).join(',');
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}&hourly=precipitation&daily=precipitation_sum&timezone=Asia%2FKolkata&forecast_days=7`;
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`Open-Meteo HTTP ${resp.status}`);
+  const json = await resp.json();
+  const list = Array.isArray(json) ? json : [json];
+  return SUBVALLEY_STATIONS.map((st, idx) => {
+    const item = list[idx] || list[0];
+    const hrs = item?.hourly?.precipitation || [];
+    const peakHrMm = hrs.length ? Math.max(...hrs.filter(v => typeof v === 'number')) : 0;
+    const dailyTime = item?.daily?.time || [];
+    const dailySum = item?.daily?.precipitation_sum || [];
+    return {
+      id: st.id, name: st.name, reachId: st.reachId,
+      peakHrMm: Math.round(peakHrMm * 10) / 10,
+      peakHrTime: null,
+      tomorrowMm: Math.round(Number(dailySum[1] ?? dailySum[0] ?? 0) * 10) / 10,
+      dailyTime,
+      dailySum: dailySum.map(v => Math.round(Number(v || 0) * 10) / 10),
+    };
+  });
+}
 
 async function fetchForecast() {
   try {
     const cached = JSON.parse(localStorage.getItem(FORECAST_CACHE_KEY) || 'null');
-    if (cached && (Date.now() - cached.fetchedAt) < 30 * 60 * 1000 && Array.isArray(cached.daily?.precipitation_sum)) {
+    if (cached && (Date.now() - cached.fetchedAt) < 30 * 60 * 1000 && Array.isArray(cached.stations) && cached.stations.length) {
       return { ...cached, fromCache: true };
     }
   } catch { /* ignore storage errors */ }
-  const resp = await fetch(FORECAST_URL);
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-  const json = await resp.json();
-  if (!Array.isArray(json?.daily?.precipitation_sum) || json.daily.precipitation_sum.length < 2) {
-    throw new Error('Unexpected Open-Meteo payload');
+
+  let stations, provider;
+  try {
+    stations = await Promise.all(SUBVALLEY_STATIONS.map(fetchMetNoStation));
+    provider = 'MET Norway (api.met.no)';
+  } catch (metErr) {
+    try {
+      stations = await fetchOpenMeteoFallback();
+      provider = 'Open-Meteo (api.open-meteo.com)';
+    } catch (omErr) {
+      throw new Error(`${metErr.message}; ${omErr.message}`);
+    }
   }
-  const payload = { daily: json.daily, fetchedAt: Date.now(), fromCache: false };
+  const ref = stations[2] || stations[0];
+  const payload = {
+    provider,
+    stations,
+    daily: { time: ref.dailyTime, precipitation_sum: ref.dailySum },
+    maxTomorrowMm: Math.max(...stations.map(s => s.tomorrowMm)),
+    maxPeakHrMm: Math.max(...stations.map(s => s.peakHrMm)),
+    fetchedAt: Date.now(),
+    fromCache: false,
+  };
   try { localStorage.setItem(FORECAST_CACHE_KEY, JSON.stringify(payload)); } catch { /* ignore */ }
   return payload;
 }
@@ -354,6 +441,15 @@ export async function renderCascade(el, map) {
       <button id="c-manual-btn" class="btn ghost" hidden>Back to slider</button>
     </div>
     <div id="c-forecast-box"></div>
+    <details id="c-sensors-details" style="margin:6px 0"><summary>Chokepoint sensors &amp; sub-valley hourly triggers (Solution 3)</summary>
+      <div><p class="muted" style="margin:0 0 6px">Demonstrates <b>Solution 3</b>: combining 4 sub-valley hourly forecast stations with simulated drain-level alerts (live ultrasonic IoT sensors require field deployment). Click an alert to simulate a >80% drain-capacity choke at that bridge:</p>
+      <div class="row" style="flex-wrap:wrap;gap:6px;margin:4px 0" id="c-sensors">
+        <button type="button" class="btn ghost sensor-btn" data-reach="41350008" style="padding:4px 8px;font-size:12px">Rajajinagar drain >80%</button>
+        <button type="button" class="btn ghost sensor-btn" data-reach="41350007" style="padding:4px 8px;font-size:12px">Nayandahalli drain >80%</button>
+        <button type="button" class="btn ghost sensor-btn" data-reach="41350665" style="padding:4px 8px;font-size:12px">Kengeri drain >80%</button>
+        <button type="button" class="btn ghost sensor-btn" data-reach="" style="padding:4px 8px;font-size:12px">Clear alert</button>
+      </div></div>
+    </details>
     <p><b>Rainfall scenario: <span id="c-rain-val">90</span> mm/day</b></p>
     <input id="c-rain" type="range" min="40" max="200" step="10" value="90" style="width:100%" aria-label="Rainfall intensity">
     <p><b>Simulate channel blockage at:</b></p>
@@ -559,10 +655,12 @@ export async function renderCascade(el, map) {
         const topCulvertReaches = [...casc.nodes].filter(n => n.bottlenecks > 0).sort((a, b) => (sim.scores.get(b.id) - sim.scores.get(a.id))).slice(0, 3).map(n => `Reach ${n.id}`).join(', ');
         const times = forecastMeta.daily.time || [];
         const sums = forecastMeta.daily.precipitation_sum || [];
+        const stHtml = (forecastMeta.stations || []).map(s => `<tr><td>${esc(s.name)}</td><td><b>${fmt(s.peakHrMm, 1)} mm/hr</b></td><td>${fmt(s.tomorrowMm, 1)} mm</td></tr>`).join('');
         fBox.innerHTML = `<div class="notice">
-          <b>Forecast ${fmt(forecastRainMm, 1)} mm:</b> priority wards (${esc(topWards)}); clear culverts along <b>${esc(topCulvertReaches || 'audited drains')}</b> today.
-          <div class="muted" style="margin-top:4px">Tomorrow (${esc(times[1] || '')}) · Next 7 days: ${sums.map((v, idx) => `${esc((times[idx] || '').slice(5))}: ${fmt(v, 1)} mm`).join(' · ')}</div>
-          <div class="muted">Source: <span class="badge Estimated">Open-Meteo</span> <code>api.open-meteo.com/v1/forecast</code> (12.95°N, 77.50°E) · Fetched ${esc(new Date(forecastMeta.fetchedAt).toLocaleString('en-IN'))}${forecastMeta.fromCache ? ' (cached)' : ''}</div>
+          <b>Forecast ${fmt(forecastRainMm, 1)} mm/day (peak ${fmt(forecastMeta.maxPeakHrMm, 1)} mm/hr):</b> priority wards (${esc(topWards)}); clear culverts along <b>${esc(topCulvertReaches || 'audited drains')}</b> today.
+          ${stHtml ? `<table style="margin-top:6px"><thead><tr><th>Sub-valley station</th><th>Peak intensity</th><th>Tomorrow</th></tr></thead><tbody>${stHtml}</tbody></table>` : ''}
+          <div class="muted" style="margin-top:4px">Next 7 days: ${sums.map((v, idx) => `${esc((times[idx] || '').slice(5))}: ${fmt(v, 1)} mm`).join(' · ')}</div>
+          <div class="muted">Source: <span class="badge Estimated">${esc(forecastMeta.provider || 'Live Forecast')}</span> · Fetched ${esc(new Date(forecastMeta.fetchedAt).toLocaleString('en-IN'))}${forecastMeta.fromCache ? ' (cached)' : ''}</div>
         </div>`;
       }
     }
@@ -571,11 +669,11 @@ export async function renderCascade(el, map) {
   el.querySelector('#c-forecast-btn').onclick = async () => {
     const btn = el.querySelector('#c-forecast-btn');
     btn.disabled = true;
-    btn.textContent = 'Fetching Open-Meteo…';
+    btn.textContent = 'Fetching forecast…';
     try {
       const res = await fetchForecast();
       forecastMeta = res;
-      forecastRainMm = Number(res.daily.precipitation_sum[1] ?? 0);
+      forecastRainMm = Number(res.maxTomorrowMm ?? res.daily?.precipitation_sum?.[1] ?? 0);
       el.querySelector('#c-manual-btn').hidden = false;
     } catch (err) {
       forecastRainMm = null;
@@ -600,6 +698,13 @@ export async function renderCascade(el, map) {
   };
   el.querySelector('#c-depth').oninput = run;
   el.querySelector('#c-block').onchange = run;
+  el.querySelectorAll('.sensor-btn').forEach(btn => {
+    btn.onclick = () => {
+      el.querySelector('#c-block').value = btn.dataset.reach || '';
+      el.querySelectorAll('.sensor-btn').forEach(b => b.classList.toggle('active', b === btn && !!btn.dataset.reach));
+      run();
+    };
+  });
   run();
 }
 

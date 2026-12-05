@@ -1,0 +1,7 @@
+area_basis,lost_lake_area_ha,depth_m,storage_billion_L,valley_area_km2,rain_100mm_billion_L,pct_of_runoff_C0.4,pct_of_runoff_C0.6,pct_of_runoff_C0.8,pct_of_gross_rain_C1.0
+lost_inside_clipped_dissolved_ha,223.6,1.0,2.236,284.839,28.484,19.62,13.08,9.81,7.85
+lost_inside_clipped_dissolved_ha,223.6,2.0,4.4719,284.839,28.484,39.25,26.17,19.62,15.7
+lost_inside_full_dissolved_ha,228.08,1.0,2.2808,284.839,28.484,20.02,13.35,10.01,8.01
+lost_inside_full_dissolved_ha,228.08,2.0,4.5616,284.839,28.484,40.04,26.69,20.02,16.01
+lost_inside_raw_intersect_ha,228.08,1.0,2.2808,284.839,28.484,20.02,13.35,10.01,8.01
+lost_inside_raw_intersect_ha,228.08,2.0,4.5616,284.839,28.484,40.04,26.69,20.02,16.01

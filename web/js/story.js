@@ -15,21 +15,21 @@ export const CHAPTER_TITLES_KN = [
 
 const CHAPTERS = [
   { title: '1 · Rain falls (1901–2025)', layers: ['basin', 'lakes_existing', 'lakes_lost'], camera: { pitch: 0, bearing: 0 },
-    text: 'Monsoon and pre-monsoon storms across Bengaluru feed the Vrishabhavati valley. Over 125 years (1901–2025), rainfall averages 1,077 mm/yr (1991–2020 LPA), with intense spikes that overwhelm urban drains.' },
+    text: 'Monsoon storms feed the Vrishabhavati valley. Bengaluru averages 1,077 mm of rain a year, but sudden monthly spikes overwhelm city drains.' },
   { title: '2 · Terrain & valley divides', layers: ['subbasins', 'watersheds', 'rivers', 'slopes', 'basin'], camera: { pitch: 40, bearing: 0 },
-    text: 'A NNE–SSW ridge (~930–965 m ASL along 77.53°–77.59°E) divides eastern Bengaluru valleys (Hebbal & Koramangala–Challaghatta, draining east toward the Ponnaiyar) from Vrishabhavati (draining southwest toward the Arkavathi and Cauvery), with a northern spur separating Arkavathi.',
+    text: 'Bengaluru sits on a high north–south ridge (930–965 m above sea level). Rain on the east drains toward Hebbal and Koramangala; rain on our southwest side flows through Vrishabhavati toward the Arkavathi and Cauvery.',
     needs: ['subbasins', 'rivers'] },
   { title: '3 · Lakes & storm drains', layers: ['primary_drains', 'secondary_drains', 'lakes_existing', 'lakes_lost', 'wetlands', 'basin'], camera: { pitch: 25, bearing: 0 },
-    text: 'Cascading lakes and wetlands historically detained stormwater across the valley. Today, 80 primary drains (Raja Kaluves) and 176 secondary drains route runoff past 47 existing lakes, 41 lost/encroached lake beds inside the valley (69 & 54 including the 1.3 km buffer), and mapped wetlands.',
+    text: 'Lakes and wetlands used to slow down rainwater like sponges. Today, 80 main drains (Raja Kaluves) and 176 side drains carry runoff past 47 surviving lakes—while 41 lake beds inside the valley have been lost.',
     needs: ['primary_drains', 'lakes_existing'] },
   { title: '4 · Along the Vrishabhavati', layers: ['rivers', 'primary_drains', 'lakes_existing', 'flood_prone', 'basin'], camera: { pitch: 40, bearing: -15 },
-    text: 'Follow water from the upper Vrishabhavati headwaters near Peenya and Yeshwanthpur, past the Mysore Road flood corridor and Kengeri, out toward Byramangala and the Arkavathi–Cauvery river system.',
+    text: 'Follow a drop of rain from Peenya and Yeshwanthpur past Rajajinagar, Mysore Road, and Kengeri, out through Byramangala toward the Cauvery river.',
     needs: ['rivers'] },
   { title: '5 · Flood hotspots & bottlenecks', layers: ['flood_prone', 'vulnerable', 'bottlenecks', 'typology', 'primary_drains', 'basin'], camera: { pitch: 0, bearing: 0 },
-    text: 'Audit-mapped solid-waste blockages, stagnant drains, flood-history spots, and encroached drain edges drive recurring waterlogging across the valley. Try the Cascade Simulator tab to test what-if rainfall or channel blockages.',
+    text: 'Garbage blockages, stagnant water, and buildings built right up to drain walls cause recurring street flooding. Test fixes next in the Cascade Simulator tab.',
     needs: ['flood_prone', 'bottlenecks'] },
   { title: '6 · Urban pressure & grievances', layers: ['wards', 'lakes_lost', 'flood_prone', 'basin'], camera: { pitch: 0, bearing: 0 },
-    text: 'Dense built-up cover leaves little soil for infiltration. Between Jan and Jun 2025, citizens filed over 6,300 water, drain, lake, and water-stagnation complaints across Bengaluru wards.',
+    text: 'Concrete roads and buildings leave little soil to soak up rain. From Jan to Jun 2025, citizens filed 6,352 water, drain, and lake complaints across Bengaluru.',
     needs: ['basin'] },
 ];
 
@@ -40,9 +40,10 @@ export function stopStory() {
   cleanups.splice(0).forEach(fn => { try { fn(); } catch { /* map may already be gone */ } });
   destroyCharts();
 }
-function addTemp(map, id, data, layers) {
+function addTemp(map, id, data, layers, beforeId) {
   map.addSource(id, { type: 'geojson', data });
-  layers.forEach(l => map.addLayer({ source: id, ...l }));
+  const bef = beforeId && map.getLayer(beforeId) ? beforeId : undefined;
+  layers.forEach(l => map.addLayer({ source: id, ...l }, bef));
   cleanups.push(() => { layers.forEach(l => map.getLayer(l.id) && map.removeLayer(l.id)); map.getSource(id) && map.removeSource(id); });
   return map.getSource(id);
 }
@@ -68,7 +69,7 @@ export async function renderStory(el, api) {
     el.querySelector('#prev').onclick = () => go(i - 1);
     el.querySelector('#next').onclick = () => go(i + 1);
     api.setScene(c.layers, c.camera);
-    if (i === 0) rainChapter(el.querySelector('#ch-body'), rain);
+    if (i === 0) rainChapter(el.querySelector('#ch-body'), rain, api);
     if (i === 1) dividesChapter(el.querySelector('#ch-body'), api);
     if (i === 2) drainsChapter(el.querySelector('#ch-body'), api);
     if (i === 3) journeyChapter(el.querySelector('#ch-body'), api, S);
@@ -85,16 +86,49 @@ function rainChapter(box, d) {
   const vals = d.basin_mean_mm.filter(v => v != null);
   const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
   const wet = d.wettest_year, dry = d.driest_year;
+  const latestYr = d.years.at(-1);
+
   box.innerHTML = `<div class="kpis">
-      <div class="kpi"><b>${fmt(d.lpa_mm)} mm</b><span>1991–2020 normal (LPA)</span></div>
-      <div class="kpi"><b>${fmt(wet.mm / dry.mm, 1)}×</b><span>wettest (${wet.year}: ${fmt(wet.mm)} mm) vs driest (${dry.year}: ${fmt(dry.mm)} mm)</span></div></div>
-    <p class="muted"><span class="badge Observed">Observed</span> 125-year series (1901–2025) from <code>rainfall.csv</code>.</p>
-    <div class="chartbox"><canvas id="c-yr"></canvas></div>
-    <p><b id="yr-label"></b></p>
-    <input id="yr" type="range" min="${d.years[0]}" max="${d.years.at(-1)}" value="${d.years.at(-1)}" style="width:100%" aria-label="Year">`;
+      <div class="kpi"><b>${fmt(d.lpa_mm)} mm</b><span>30-yr average (1991–2020)</span></div>
+      <div class="kpi"><b>${fmt(wet.mm / dry.mm, 1)}×</b><span>wettest (${wet.year}) vs driest (${dry.year})</span></div>
+    </div>
+    <div class="ch-card">
+      <div class="ch-card-head"><b>Annual rainfall (1901–2025)</b><span class="badge Observed">Observed</span></div>
+      <div class="chartbox" style="height:160px;margin:4px 0"><canvas id="c-yr"></canvas></div>
+      <div class="yr-pill" id="yr-label"></div>
+      <input id="yr" type="range" min="${d.years[0]}" max="${latestYr}" value="${latestYr}" style="width:100%;accent-color:var(--amber)" aria-label="Year">
+    </div>
+    <div class="ch-card">
+      <div class="ch-card-head"><b>Monthly rain · <span id="yr-mo-title">${latestYr}</span></b><span class="muted" style="font-size:11px">vs 30-yr normal</span></div>
+      <div class="muted" id="yr-mo-note" style="font-size:12px;margin-bottom:4px"></div>
+      <div class="chartbox" style="height:145px;margin:2px 0 0"><canvas id="c-yr-mo"></canvas></div>
+    </div>`;
+
   const canvas = box.querySelector('#c-yr');
-  const chart = barChart(canvas, d.years, d.basin_mean_mm, { label: 'mm', highlight: d.years.at(-1) });
-  const label = box.querySelector('#yr-label'), slider = box.querySelector('#yr');
+  const chart = barChart(canvas, d.years, d.basin_mean_mm, { label: 'mm', highlight: latestYr });
+  const moLabels = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+  const moChart = track(new Chart(box.querySelector('#c-yr-mo'), {
+    type: 'bar',
+    data: {
+      labels: moLabels,
+      datasets: [
+        { type: 'bar', label: 'Selected year (mm)', data: new Array(12).fill(0), backgroundColor: '#2b6f9e' },
+        { type: 'line', label: '1991–2020 normal (mm)', data: d.monthly_normal_mm || [], borderColor: '#3b2a1a', borderDash: [4, 3], pointRadius: 2, tension: 0.25 },
+      ],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      plugins: { legend: { display: true, labels: { boxWidth: 10, font: { size: 11 } } } },
+      scales: { y: { beginAtZero: true } },
+    },
+  }));
+
+  const label = box.querySelector('#yr-label');
+  const slider = box.querySelector('#yr');
+  const moTitle = box.querySelector('#yr-mo-title');
+  const moNote = box.querySelector('#yr-mo-note');
+  const fullNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
   const show = y => {
     const idx = d.years.indexOf(y);
     const v = d.basin_mean_mm[idx];
@@ -102,9 +136,26 @@ function rainChapter(box, d) {
     label.textContent = `${y}: ${fmt(v, 1)} mm (${v >= mean ? '+' : ''}${fmt(v - mean)} vs 125-yr mean)${enso ? ` · ${enso}` : ''}`;
     chart.data.datasets[0].backgroundColor = d.years.map(x => (x === y ? '#c47f17' : '#2b6f9e'));
     chart.update('none');
+
+    const monthly = d.rows?.[idx]?.monthly || [];
+    moTitle.textContent = String(y);
+    if (monthly.length === 12) {
+      const norms = d.monthly_normal_mm || [];
+      moChart.data.datasets[0].data = monthly;
+      moChart.data.datasets[0].backgroundColor = monthly.map((mv, mi) => (mv != null && norms[mi] && mv >= 1.5 * norms[mi] ? '#c47f17' : '#2b6f9e'));
+      moChart.update('none');
+      let pkI = 0;
+      for (let mi = 1; mi < 12; mi++) if ((monthly[mi] ?? -1) > (monthly[pkI] ?? -1)) pkI = mi;
+      const pkVal = monthly[pkI];
+      const pkNorm = norms[pkI];
+      moNote.textContent = pkVal != null && pkNorm
+        ? `Peak month: ${fullNames[pkI]} = ${fmt(pkVal, 1)} mm (${fmt(pkVal / pkNorm, 1)}× normal ${fmt(pkNorm, 1)} mm).`
+        : '';
+    }
   };
+
   slider.oninput = () => show(+slider.value);
-  show(d.years.at(-1));
+  show(latestYr);
 }
 
 async function dividesChapter(box, api) {
@@ -143,14 +194,17 @@ async function dividesChapter(box, api) {
     ['Suvarnamukhi Valley', '#b3402f'],
   ];
   box.innerHTML = `<div class="legend-box">
-    <b>Valley divides &amp; sub-basins</b>
+    <b>5 Bengaluru valleys</b>
     <div class="legend-grid">
       ${valleys.map(([n, c]) => `<div class="leg-item"><span class="leg-sw" style="background:${c}"></span><span>${esc(n)}</span></div>`).join('')}
-      <div class="leg-item"><span class="leg-ln" style="background:#8b0000"></span><span>Vrishabhavati divide ridge</span></div>
+      <div class="leg-item"><span class="leg-ln" style="background:#8b0000"></span><span>High ridge (border)</span></div>
       <div class="leg-item"><span class="leg-ln" style="background:#1d4f91"></span><span>Vrishabhavati rivers</span></div>
     </div>
   </div>
-  <p class="muted">North arrow (<code>N ↑</code>) is shown at bottom-left. Shared boundaries mark the NNE–SSW watershed divide (~930–965 m ASL) verified against Copernicus 30 m DEM.</p>`;
+  <div class="ch-card" style="margin-top:8px">
+    <b>How to read the map</b>
+    <p class="muted" style="margin:4px 0 0">The red dashed line is the high ground (~930–965 m, checked via 30 m satellite data). Rain inside the orange zone flows southwest to the Cauvery. Use <b>N ↑</b> at bottom-left for North.</p>
+  </div>`;
 }
 
 async function drainsChapter(box, api) {
@@ -204,41 +258,40 @@ async function drainsChapter(box, api) {
   box.innerHTML = `<div class="notice">
       <b id="st-lost-headline">Lost lakes could have held about – billion litres.</b>
       <div class="muted" id="st-lost-sub"></div>
-      <label class="lrow" style="margin-top:6px">Assumed lake depth (<b>assumption</b>): <b id="st-depth-val">1.0</b> m
+      <label class="lrow" style="margin-top:6px">If lake depth was: <b id="st-depth-val">1.0</b> m
         <input id="st-depth" type="range" min="0.5" max="2.0" step="0.1" value="1.0" aria-label="Assumed lake depth in metres">
       </label>
     </div>
     <div class="legend-box">
-      <b>Lakes, wetlands &amp; drains</b>
+      <b>Map guide</b>
       <div class="legend-grid">
-        <div class="leg-item"><span class="leg-sw" style="background:#1d6fa5"></span><span>Existing lakes (${ex?.features?.length ?? 0})</span></div>
-        <div class="leg-item"><span class="leg-sw" style="background:#8b4513"></span><span>Lost / encroached (${lost?.features?.length ?? 0})</span></div>
+        <div class="leg-item"><span class="leg-sw" style="background:#1d6fa5"></span><span>Surviving lakes (${ex?.features?.length ?? 0})</span></div>
+        <div class="leg-item"><span class="leg-sw" style="background:#8b4513"></span><span>Lost lakes (${lost?.features?.length ?? 0})</span></div>
         <div class="leg-item"><span class="leg-sw" style="background:#0096a0"></span><span>Wetlands (${wet?.features?.length ?? 0})</span></div>
-        <div class="leg-item"><span class="leg-ln" style="background:#2b6f9e"></span><span>Primary drains (${pd?.features?.length ?? 0})</span></div>
-        <div class="leg-item"><span class="leg-ln" style="background:#5a9bd4"></span><span>Secondary drains (${sd?.features?.length ?? 0})</span></div>
+        <div class="leg-item"><span class="leg-ln" style="background:#2b6f9e"></span><span>Main drains (${pd?.features?.length ?? 0})</span></div>
+        <div class="leg-item"><span class="leg-ln" style="background:#5a9bd4"></span><span>Side drains (${sd?.features?.length ?? 0})</span></div>
       </div>
     </div>
     <div class="kpis">
-      <div class="kpi"><b>${fmt(pd?.features?.length)}</b><span>primary drains (${fmt(pdKm, 1)} km)</span></div>
-      <div class="kpi"><b>${fmt(sd?.features?.length)}</b><span>secondary drains (${fmt(sdKm, 1)} km)</span></div>
-      <div class="kpi"><b>${fmt(exCnt)}</b><span>existing lakes inside (${fmt(exHa, 1)} ha; ${fmt(exBufHa, 1)} ha w/ buffer)</span></div>
-      <div class="kpi"><b>${fmt(lostCnt)}</b><span>lost lakes inside (${fmt(lostHa, 1)} ha; ${fmt(lostBufHa, 1)} ha w/ buffer)</span></div>
+      <div class="kpi"><b>${fmt(pd?.features?.length)}</b><span>main drains (${fmt(pdKm, 1)} km)</span></div>
+      <div class="kpi"><b>${fmt(sd?.features?.length)}</b><span>side drains (${fmt(sdKm, 1)} km)</span></div>
+      <div class="kpi"><b>${fmt(exCnt)}</b><span>surviving lakes (${fmt(exHa, 1)} ha)</span></div>
+      <div class="kpi"><b>${fmt(lostCnt)}</b><span>lost lakes (${fmt(lostHa, 1)} ha)</span></div>
     </div>
     <div class="stopcard" id="st-sdg"></div>
-    <p class="muted">Click any lake or wetland on the map for details, or zoom in to see lake centroid names.</p>`;
+    <p class="muted">Tip: Click any blue or brown lake on the map to see its name and size.</p>`;
 
   const updateDepth = () => {
     const d = +box.querySelector('#st-depth').value;
     box.querySelector('#st-depth-val').textContent = d.toFixed(1);
     const litresIn = lostHa * 10000 * d * 1000;
     const blIn = litresIn / 1e9; // 1 ha = 10,000 m2; 1 m3 = 1,000 L
-    const blBuf = (lostBufHa * 10000 * d * 1000) / 1e9;
-    const peopleDays = litresIn / 135; // 135 L/person/day CPHEEO Indian urban norm (assumption)
+    const peopleDays = litresIn / 135; // 135 L/person/day urban norm
     box.querySelector('#st-lost-headline').textContent = `Lost lakes could have held about ${blIn.toFixed(2)} billion litres.`;
-    box.querySelector('#st-lost-sub').textContent = `${fmt(lostHa, 1)} ha strictly inside Vrishabhavati boundary × ${d.toFixed(1)} m depth (assumption) = ${blIn.toFixed(2)}B L (${blBuf.toFixed(2)}B L across ${fmt(lostBufHa, 1)} ha including 1.3 km buffer, deduplicated).`;
-    box.querySelector('#st-sdg').innerHTML = `<h3>Sustainability &amp; Co-benefits <span class="badge Derived">Derived</span></h3>
-      <p class="muted">Restoring lost lakes cuts peak flood volume and recharges urban groundwater. At an assumed <b>135 L/person/day</b> (Indian urban domestic norm, CPHEEO/MoHUA — <b>assumption</b>), ${blIn.toFixed(2)}B L equals <b>${fmt(peopleDays / 1e6, 2)} million people-days</b> of water.</p>
-      <p class="muted"><b>SDG 6</b> (Clean Water &amp; Recharge) · <b>SDG 11</b> (Flood-Resilient Cities) · <b>SDG 13</b> (Climate Adaptation)</p>`;
+    box.querySelector('#st-lost-sub').textContent = `${fmt(lostHa, 1)} ha of lost lake beds inside the valley × ${d.toFixed(1)} m depth.`;
+    box.querySelector('#st-sdg').innerHTML = `<h3>Why this matters <span class="badge Derived">Impact</span></h3>
+      <p class="muted">Restoring lakes cuts street flooding and recharges groundwater. At <b>135 L/person/day</b> (standard daily home use), ${blIn.toFixed(2)}B L equals <b>${fmt(peopleDays / 1e6, 1)} million person-days</b> of water.</p>
+      <p class="muted"><b>SDG 6</b> (Clean Water) · <b>SDG 11</b> (Flood-Safe Cities) · <b>SDG 13</b> (Climate Resilience)</p>`;
   };
   box.querySelector('#st-depth').oninput = updateDepth;
   updateDepth();
@@ -275,7 +328,7 @@ async function journeyChapter(box, api, S) {
   const map = api.map, stops = j.stops, total = j.length_km;
   const rivers = await loadJSON('rivers.geojson');
 
-  box.innerHTML = `<div class="kpis"><div class="kpi"><b>${fmt(total, 1)} km</b><span>valley main stem</span></div><div class="kpi"><b>${fmt(j.drop_m)} m</b><span>elevation drop (Copernicus 30 m)</span></div></div>
+  box.innerHTML = `<div class="kpis"><div class="kpi"><b>${fmt(total, 1)} km</b><span>river path in city</span></div><div class="kpi"><b>${fmt(j.drop_m)} m</b><span>downhill drop</span></div></div>
     <div class="chartbox"><canvas id="c-prof"></canvas></div>
     <div class="stopcard" id="stopcard" aria-live="polite"></div>
     <div class="row">${reduce ? '' : '<button class="btn" id="jplay">▶ Play journey</button>'}<button class="btn ghost" id="jnext">Next stop</button><button class="btn ghost" id="jsea">Route to the sea</button></div>`;
@@ -364,8 +417,8 @@ async function journeyChapter(box, api, S) {
       { label: 'Droplet', data: [prof[0]], borderColor: '#2b9ae0', backgroundColor: '#2b9ae0', pointRadius: 7, showLine: false },
     ] },
     options: { responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
-      plugins: { legend: { display: false }, tooltip: { callbacks: { label: x => `${fmt(x.raw.y)} m ASL at ${fmt(x.raw.x, 1)} km` } } },
-      scales: { x: { type: 'linear', min: 0, max: total, title: { display: true, text: 'km along Vrishabhavati' } }, y: { title: { display: true, text: 'm ASL (Copernicus 30 m DEM)' } } } },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: x => `${fmt(x.raw.y)} m high at ${fmt(x.raw.x, 1)} km` } } },
+      scales: { x: { type: 'linear', min: 0, max: total, title: { display: true, text: 'Distance along river (km)' } }, y: { title: { display: true, text: 'Height above sea (m)' } } } },
   }));
   const elevAt = d => { const k = prof.findIndex(p => p.x >= d); if (k <= 0) return prof[0].y; return lerp(prof[k - 1].y, prof[k].y, (d - prof[k - 1].x) / ((prof[k].x - prof[k - 1].x) || 1)); };
 
@@ -385,7 +438,7 @@ async function journeyChapter(box, api, S) {
     card.innerHTML = `${pauseNote}<h3>${num}. ${esc(s.title)}</h3>
       <div class="muted">${esc(s.sub)}</div>
       <p class="muted"><b>Why this stop:</b> ${esc(s.why || s.sub)}</p>
-      <p class="muted">${fmt(s.km, 1)} km from headwaters · ${fmt(s.elev)} m ASL <span class="badge Derived">Copernicus 30 m DEM</span></p>`;
+      <p class="muted">${fmt(s.km, 1)} km from start · ${fmt(s.elev)} m above sea <span class="badge Derived">Satellite height</span></p>`;
   };
   const showSea = () => {
     const t = S.to_sea; if (!t?.path?.length) return;
@@ -404,9 +457,8 @@ async function journeyChapter(box, api, S) {
     const xs = contPath.map(p => p[0]), ys = contPath.map(p => p[1]);
     map.fitBounds([[Math.min(...xs, ...j.path.map(p => p[0])), Math.min(...ys)], [Math.max(...xs), Math.max(...ys, ...j.path.map(p => p[1]))]], { padding: 40, pitch: 0, bearing: 0, duration: reduce ? 0 : 1800 });
     card.innerHTML = `<h3>On to the Bay of Bengal</h3>
-      <div class="muted">Continuous flow from headwaters (${fmt(total, 1)} km) via Arkavathi &amp; Cauvery (+${fmt(t.length_km)} km across ${fmt(t.reaches)} HydroRIVERS reaches).</div>
-      ${wps.length ? `<ul class="muted" style="padding-left:18px;margin:4px 0">${wps.map(w => `<li><b>${esc(w.name)}</b>: ${fmt(w.km, 1)} cumulative km</li>`).join('')}</ul>` : ''}
-      <p class="muted"><span class="badge Derived">Derived</span> from HydroRIVERS flow directions.</p>`;
+      <div class="muted">Water leaves the city (${fmt(total, 1)} km), joins the Arkavathi &amp; Cauvery, and travels +${fmt(t.length_km)} km to the ocean.</div>
+      ${wps.length ? `<ul class="muted" style="padding-left:18px;margin:4px 0">${wps.map(w => `<li><b>${esc(w.name)}</b>: ${fmt(w.km, 1)} km total</li>`).join('')}</ul>` : ''}`;
   };
 
   const setPlaying = on => { playing = on; const b = box.querySelector('#jplay'); if (b) b.textContent = on ? '⏸ Pause' : '▶ Play journey'; };
@@ -453,11 +505,13 @@ async function floodChapter(box) {
   const topTyp = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 6);
   const inV = fc => (fc?.features ?? []).filter(f => f.properties.in_vrishabhavati).length;
   box.innerHTML = `<div class="kpis">
-      <div class="kpi"><b>${inV(fl)}</b><span>flood-prone spots inside valley</span></div>
-      <div class="kpi"><b>${inV(vl)}</b><span>vulnerable spots inside valley</span></div>
+      <div class="kpi"><b>${inV(fl)}</b><span>flood-prone spots in valley</span></div>
+      <div class="kpi"><b>${inV(vl)}</b><span>vulnerable spots in valley</span></div>
     </div>
-    <h3>Top drain-edge typologies (${fmt(tp?.features?.length)} segments)</h3>
-    <table><tbody>${topTyp.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${fmt(v)}</td></tr>`).join('')}</tbody></table>`;
+    <div class="ch-card">
+      <b>What sits next to the drain walls? (${fmt(tp?.features?.length)} checks)</b>
+      <table style="margin-top:4px"><tbody>${topTyp.map(([k, v]) => `<tr><td>${esc(k)}</td><td><b>${fmt(v)}</b></td></tr>`).join('')}</tbody></table>
+    </div>`;
 }
 
 function normWard(s) {
@@ -499,15 +553,18 @@ async function grievanceChapter(box, gr, api) {
   cleanups.push(() => { map.off('mousemove', onMove); map.off('click', onClick); popup.remove(); map.getCanvas().style.cursor = ''; });
 
   box.innerHTML = `<div class="kpis">
-      <div class="kpi"><b>${fmt(gr.water_drain_complaints)}</b><span>water, drain &amp; lake complaints</span></div>
-      <div class="kpi"><b>${fmt(gr.vrish_ward_water_complaints)}</b><span>in ${gr.vrish_wards.length} drain-matched wards</span></div>
+      <div class="kpi"><b>${fmt(gr.water_drain_complaints)}</b><span>water &amp; drain complaints (city)</span></div>
+      <div class="kpi"><b>${fmt(gr.vrish_ward_water_complaints)}</b><span>in ${gr.vrish_wards.length} valley wards</span></div>
     </div>
     <div class="legend-box">
-      <b>Water &amp; drain complaints per ward</b>
+      <b>Complaints per ward (click map to inspect)</b>
       <div class="leg-scale" style="margin-top:4px"><span>0</span><i style="background:linear-gradient(90deg,#f6e8c3,#fdd49e,#e08a00,#b3402f)"></i><span>50+</span></div>
-      <div class="leg-item" style="margin-top:4px"><span class="leg-ln" style="background:#3b2a1a;height:3px"></span><span>${gr.vrish_wards.length} drain-matched Vrishabhavati wards (click any ward)</span></div>
+      <div class="leg-item" style="margin-top:4px"><span class="leg-ln" style="background:#3b2a1a;height:3px"></span><span>${gr.vrish_wards.length} valley wards along drains</span></div>
     </div>
-    <table><thead><tr><th>Ward</th><th>Water/Drain</th><th>Total</th></tr></thead><tbody>
-      ${gr.vrish_wards.slice(0, 6).map(w => `<tr><td>${esc(w.ward)}</td><td>${fmt(w.water_drain)}</td><td>${fmt(w.total)}</td></tr>`).join('')}
-    </tbody></table>`;
+    <div class="ch-card">
+      <b>Top complaining valley wards (Jan–Jun 2025)</b>
+      <table style="margin-top:4px"><thead><tr><th>Ward</th><th>Water/Drain</th><th>Total</th></tr></thead><tbody>
+        ${gr.vrish_wards.slice(0, 6).map(w => `<tr><td>${esc(w.ward)}</td><td><b>${fmt(w.water_drain)}</b></td><td>${fmt(w.total)}</td></tr>`).join('')}
+      </tbody></table>
+    </div>`;
 }
