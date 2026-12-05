@@ -130,15 +130,21 @@ async function drainsChapter(box) {
       <div class="kpi"><b>${fmt(exCnt)}</b><span>existing lakes inside valley (${fmt(exHa, 1)} ha; ${fmt(exBufHa, 1)} ha w/ buffer)</span></div>
       <div class="kpi"><b>${fmt(lostCnt)}</b><span>lost lakes inside valley (${fmt(lostHa, 1)} ha; ${fmt(lostBufHa, 1)} ha w/ buffer)</span></div>
     </div>
+    <div class="stopcard" id="st-sdg"></div>
     <p class="muted">Switch to <b>Explorer</b> and click any drain or lake for its drain ID, sub-valley (<code>VV_1</code> / <code>VV_2</code>), ward, and length.</p>`;
 
   const updateDepth = () => {
     const d = +box.querySelector('#st-depth').value;
     box.querySelector('#st-depth-val').textContent = d.toFixed(1);
-    const blIn = (lostHa * 10000 * d * 1000) / 1e9; // 1 ha = 10,000 m2; 1 m3 = 1,000 L
+    const litresIn = lostHa * 10000 * d * 1000;
+    const blIn = litresIn / 1e9; // 1 ha = 10,000 m2; 1 m3 = 1,000 L
     const blBuf = (lostBufHa * 10000 * d * 1000) / 1e9;
+    const peopleDays = litresIn / 135; // 135 L/person/day CPHEEO Indian urban norm (assumption)
     box.querySelector('#st-lost-headline').textContent = `Lost lakes could have held about ${blIn.toFixed(2)} billion litres.`;
     box.querySelector('#st-lost-sub').textContent = `${fmt(lostHa, 1)} ha strictly inside Vrishabhavati boundary × ${d.toFixed(1)} m depth (assumption) = ${blIn.toFixed(2)}B L (${blBuf.toFixed(2)}B L across ${fmt(lostBufHa, 1)} ha including 1.3 km buffer, deduplicated).`;
+    box.querySelector('#st-sdg').innerHTML = `<h3>Sustainability &amp; Co-benefits <span class="badge Derived">Derived</span></h3>
+      <p class="muted">Restoring lost lakes cuts peak flood volume and recharges urban groundwater. At an assumed <b>135 L/person/day</b> (Indian urban domestic norm, CPHEEO/MoHUA — <b>assumption</b>), ${blIn.toFixed(2)}B L equals <b>${fmt(peopleDays / 1e6, 2)} million people-days</b> of water.</p>
+      <p class="muted"><b>SDG 6</b> (Clean Water &amp; Recharge) · <b>SDG 11</b> (Flood-Resilient Cities) · <b>SDG 13</b> (Climate Adaptation)</p>`;
   };
   box.querySelector('#st-depth').oninput = updateDepth;
   updateDepth();
