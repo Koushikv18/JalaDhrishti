@@ -9,7 +9,7 @@ const raster = (imgKey, opacity = 0.7) => ({ kind: 'raster', imgKey, opacity });
 export const LAYERS = [
   { id: 'basin', name: 'Vrishabhavati boundary', theme: THEMES[0], prov: 'Derived', file: 'basin.geojson', on: true, ...line('#c47f17', 2.6) },
   { id: 'watersheds', name: 'Upper & Lower Vrishabhavati', theme: THEMES[0], prov: 'Derived', file: 'watersheds.geojson', ...fill('#3a7d44', 0.12) },
-  { id: 'wards', name: 'GBA wards (with complaints)', theme: THEMES[0], prov: 'Reference', file: 'wards.geojson', ...fill('#7a6a58', 0.08) },
+  { id: 'wards', name: 'GBA wards (with complaints)', theme: THEMES[0], prov: 'Reference', file: 'wards.geojson', ...fill('#7a6a58', 0.45) },
   { id: 'dem', name: 'Terrain hillshade (DEM)', theme: THEMES[0], prov: 'Reference', provLabel: 'Reference / visual only', file: 'img/dem.png', ...raster('dem', 0.65) },
 
   { id: 'rivers', name: 'Vrishabhavati river network', theme: THEMES[1], prov: 'Derived', file: 'rivers.geojson', on: true, ...line('#1d4f91', 2.4) },
@@ -42,7 +42,11 @@ export function addLayer(map, L, data, bounds) {
   }
   map.addSource(L.id, { type: 'geojson', data });
   if (L.kind === 'fill') {
-    const fc = L.id === 'subbasins' ? ['coalesce', ['get', 'fill_color'], L.color] : L.color;
+    const fc = L.id === 'subbasins'
+      ? ['coalesce', ['get', 'fill_color'], L.color]
+      : L.id === 'wards'
+        ? ['interpolate', ['linear'], ['coalesce', ['get', 'water_complaints'], 0], 0, '#f6e8c3', 10, '#fdd49e', 25, '#e08a00', 50, '#b3402f']
+        : L.color;
     map.addLayer({ id: L.id, source: L.id, type: 'fill', ...lay, paint: { 'fill-color': fc, 'fill-opacity': L.opacity } });
     map.addLayer({ id: `${L.id}-edge`, source: L.id, type: 'line', ...lay, paint: { 'line-color': '#fff', 'line-width': 0.8, 'line-opacity': 0.75 } });
   } else if (L.kind === 'line') {

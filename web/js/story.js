@@ -73,7 +73,7 @@ export async function renderStory(el, api) {
     if (i === 2) drainsChapter(el.querySelector('#ch-body'), api);
     if (i === 3) journeyChapter(el.querySelector('#ch-body'), api, S);
     if (i === 4) floodChapter(el.querySelector('#ch-body'), api);
-    if (i === 5) grievanceChapter(el.querySelector('#ch-body'), gr);
+    if (i === 5) grievanceChapter(el.querySelector('#ch-body'), gr, api);
   }
 
   api.keys = e => { if (e.key === 'ArrowRight') go(i + 1); if (e.key === 'ArrowLeft') go(i - 1); };
@@ -460,13 +460,53 @@ async function floodChapter(box) {
     <table><tbody>${topTyp.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${fmt(v)}</td></tr>`).join('')}</tbody></table>`;
 }
 
-function grievanceChapter(box, gr) {
+function normWard(s) {
+  return String(s || '').toLowerCase().replace(/^\d+\s*-\s*/, '').replace(/\bward\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+async function grievanceChapter(box, gr, api) {
   if (!gr) { box.innerHTML = '<div class="notice">Grievance summary not built yet.</div>'; return; }
+  const map = api.map;
+  const wardsFC = await loadJSON('wards.geojson');
+  const matchedMap = new Map((gr.vrish_wards || []).map(w => [normWard(w.ward), w]));
+
+  if (wardsFC?.features?.length) {
+    const matchedFeats = wardsFC.features.filter(f => matchedMap.has(normWard(f.properties.name)));
+    addTemp(map, 'matched-wards-src', { type: 'FeatureCollection', features: matchedFeats }, [
+      { id: 'matched-wards-outline', type: 'line', paint: { 'line-color': '#3b2a1a', 'line-width': 2.5 } },
+    ]);
+  }
+
+  const popup = new maplibregl.Popup({ closeButton: true, closeOnClick: true });
+  const onMove = e => {
+    if (!map.getLayer('wards')) return;
+    const hits = map.queryRenderedFeatures(e.point, { layers: ['wards'] });
+    map.getCanvas().style.cursor = hits.length ? 'pointer' : '';
+  };
+  const onClick = e => {
+    if (!map.getLayer('wards')) return;
+    const hits = map.queryRenderedFeatures(e.point, { layers: ['wards'] });
+    if (!hits.length) return;
+    const p = hits[0].properties;
+    const m = matchedMap.get(normWard(p.name));
+    const rate = p.area_km2 ? (p.water_complaints || 0) / p.area_km2 : null;
+    popup.setLngLat(e.lngLat).setHTML(`<b>${esc(p.name)}</b>${m ? ' <span class="badge Observed">Drain-matched</span>' : ''}<br>
+      <small>${esc(p.corporation || 'BBMP / GBA')} · Water/drain: <b>${fmt(m?.water_drain ?? p.water_complaints)}</b> (${rate != null ? `${fmt(rate, 1)}/km²` : '–'})<br>
+      Total: ${fmt(m?.total ?? p.total_complaints)}${m?.closed_pct != null ? ` · Closed: ${fmt(m.closed_pct, 1)}%` : ''}</small>`).addTo(map);
+  };
+  map.on('mousemove', onMove);
+  map.on('click', onClick);
+  cleanups.push(() => { map.off('mousemove', onMove); map.off('click', onClick); popup.remove(); map.getCanvas().style.cursor = ''; });
+
   box.innerHTML = `<div class="kpis">
       <div class="kpi"><b>${fmt(gr.water_drain_complaints)}</b><span>water, drain &amp; lake complaints</span></div>
-      <div class="kpi"><b>${fmt(gr.vrish_ward_water_complaints)}</b><span>in matched Vrishabhavati wards</span></div>
+      <div class="kpi"><b>${fmt(gr.vrish_ward_water_complaints)}</b><span>in ${gr.vrish_wards.length} drain-matched wards</span></div>
     </div>
-    <p class="muted">Top Vrishabhavati wards by water/drain/stagnation grievances (Jan–Jun 2025). Open <b>Rain &amp; Grievances</b> for the full table.</p>
+    <div class="legend-box">
+      <b>Water &amp; drain complaints per ward</b>
+      <div class="leg-scale" style="margin-top:4px"><span>0</span><i style="background:linear-gradient(90deg,#f6e8c3,#fdd49e,#e08a00,#b3402f)"></i><span>50+</span></div>
+      <div class="leg-item" style="margin-top:4px"><span class="leg-ln" style="background:#3b2a1a;height:3px"></span><span>${gr.vrish_wards.length} drain-matched Vrishabhavati wards (click any ward)</span></div>
+    </div>
     <table><thead><tr><th>Ward</th><th>Water/Drain</th><th>Total</th></tr></thead><tbody>
       ${gr.vrish_wards.slice(0, 6).map(w => `<tr><td>${esc(w.ward)}</td><td>${fmt(w.water_drain)}</td><td>${fmt(w.total)}</td></tr>`).join('')}
     </tbody></table>`;
