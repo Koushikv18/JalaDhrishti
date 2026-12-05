@@ -61,7 +61,11 @@ with sync_playwright() as p:
     pg.wait_for_selector("#layer-panel .lrow[data-id]", state="attached", timeout=20000)
     pg.wait_for_function("window.jala && window.jala.map.loaded()", timeout=20000)
     nlay = pg.evaluate("document.querySelectorAll('#layer-panel .lrow[data-id]:not(.off)').length")
-    check(nlay >= 15, f"Vrishabhavati layers enabled in layer panel ({nlay})")
+    check(nlay >= 14, f"Vrishabhavati layers enabled in layer panel ({nlay})")
+    dem_badge = pg.inner_text("#layer-panel .lrow[data-id='dem'] .badge")
+    check("Reference / visual only" in dem_badge, f"DEM hillshade badged as '{dem_badge}'")
+    has_clutter = pg.evaluate("Boolean(document.querySelector(\"#layer-panel .lrow[data-id='parks'], #layer-panel .lrow[data-id='ecosensitive'], #layer-panel .lrow[data-id='worldcover']\"))")
+    check(not has_clutter, "Low-value clutter layers removed from Explorer")
 
     # Chapter 1: Rainfall
     check("1,077" in pg.inner_text("#panel"), "ch1: shows Vrishabhavati 1991-2020 LPA (1,077.1 mm)")
@@ -108,12 +112,25 @@ with sync_playwright() as p:
     pg.click("#nav button[data-view='review']")
     pg.wait_for_selector("#c-gmonth", timeout=5000)
     check("1,26,974" in pg.inner_text("#panel") or "126,974" in pg.inner_text("#panel"), "review: displays BBMP grievance totals")
-    check("6,434" in pg.inner_text("#panel"), "review: displays water/drain/lake complaint count")
+    check("6,352" in pg.inner_text("#panel"), "review: displays water/drain/lake complaint count")
+
+    # Cascade Simulator: non-saturating gradient + distinct Critical vs High classes + No audit data flag
+    pg.click("#nav button[data-view='cascade']")
+    pg.wait_for_selector("#c-rain", timeout=5000)
+    txt90 = pg.inner_text("#c-out")
+    check("100/100" not in txt90, "cascade: no reach saturates to 100/100 at 90 mm/day")
+    check("No audit data" in txt90 or "no BBMP drain/field-audit coverage" in txt90, "cascade: flags unaudited reaches explicitly")
+    check(pg.locator("#c-out .tier.crit").count() >= 1 and pg.locator("#c-out .tier.high").count() >= 1, "cascade: Critical and High tiers have distinct classes")
+    pg.fill("#c-rain", "200")
+    pg.dispatch_event("#c-rain", "input")
+    txt200 = pg.inner_text("#c-out")
+    check("100/100" not in txt200, "cascade: no reach saturates to 100/100 even at 200 mm/day")
 
     # Sources view
     pg.click("#nav button[data-view='sources']")
     pg.wait_for_selector("#panel details", timeout=5000)
-    check("Vrishabhavati" in pg.inner_text("#panel"), "sources: displays Vrishabhavati sources")
+    src_txt = pg.inner_text("#panel")
+    check("Copernicus GLO-30" in src_txt and "Reference / visual only" in src_txt, "sources: clarifies Copernicus DEM vs visual hillshade")
     b.close()
 
 print("\nconsole/page errors:", errors or "none")

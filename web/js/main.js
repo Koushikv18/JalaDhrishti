@@ -76,13 +76,15 @@ addEventListener('keydown', e => { if (state.view === 'journey' && story?.keys &
 async function renderSources() {
   const v = await loadJSON('validation.json');
   const rows = v ? (Array.isArray(v) ? v : Object.entries(v).map(([k, x]) => ({ check: k, ...(typeof x === 'object' ? x : { result: x }) }))) : null;
-  panel.innerHTML = `<h2>Sources</h2>
-    <p>Every layer carries a provenance badge so measured data is not mistaken for an estimate.</p>
+  panel.innerHTML = `<h2>Sources &amp; Methodology</h2>
+    <p>Every layer carries a provenance badge so measured data is not mistaken for an estimate or visual reference.</p>
     <p>${['Observed', 'Derived', 'Estimated', 'Modelled', 'Reference'].map(b => `<span class="badge ${b}">${b}</span>`).join(' ')}</p>
-    <details open><summary>Vrishabhavati valley &amp; BBMP datasets</summary><div>Valley sub-basins, GBA boundary, primary &amp; secondary drains, drain typology, flood-prone &amp; vulnerable spots, lakes, ponds, wetlands, parks, slopes, and Bannerghatta ESZ from <code>Vrishabhavati-main/</code>.</div></details>
-    <details open><summary>Rainfall &amp; civic grievances</summary><div>1901–2025 monthly/annual rainfall series (<code>rainfall.csv</code>) with 1991–2020 LPA; Jan–Jun 2025 BBMP grievances (<code>grievnace.csv</code>).</div></details>
-    <details><summary>Global geospatial reference layers</summary><div>HydroBASINS and HydroRIVERS (valley topology and sea route), ESA WorldCover (10 m land cover), WorldPop (2020 population), DEM hillshade, OpenFreeMap, and Esri World Imagery.</div></details>
-    <details open><summary>Dataset checks</summary><div>${rows ? `<table><tbody>${rows.map(r => `<tr><td>${esc(r.check ?? '')}</td><td>${esc(r.result ?? '')}</td></tr>`).join('')}</tbody></table>` : '<span class="muted">validation.json not built yet.</span>'}</div></details>`;
+    <div class="notice"><b>Transparency note:</b> <code>Terrain hillshade (DEM)</code> (<code>mod-foundation_DEM.tif</code>) is a <b>Reference / visual only</b> RGBA hillshade and cannot be measured from. All river elevation profiles, sub-basin elevation ranges, and terrain slopes are computed from <b>Copernicus GLO-30 (30 m) DEM</b>. The <b>AQUA CASCADE</b> simulator is an uncalibrated rule-based <b>prioritisation index</b>, not a calibrated hydraulic flood model.</div>
+    <details open><summary>Vrishabhavati valley &amp; BBMP field datasets</summary><div>Valley sub-basins, primary &amp; secondary drains, drain-edge typology, 285 field-audit bottleneck/flood-history points (<code>form-1/2/3.csv</code>), existing &amp; lost lakes, wetlands, flood-prone &amp; vulnerable hotspots, and slope zones from <code>Vrishabhavati-main/</code>.</div></details>
+    <details open><summary>Elevation, hydrology &amp; land cover</summary><div><b>Copernicus GLO-30 (30 m) DEM</b> (river profile, reach slopes, sub-basin min/max/mean elevation &amp; slope), HydroBASINS/HydroRIVERS (valley topology &amp; sea route), ESA WorldCover 10 m (sub-basin land-cover shares), and WorldPop (2020 population).</div></details>
+    <details open><summary>Rainfall &amp; civic grievances</summary><div>1901–2025 Bengaluru monthly/annual rainfall series (<code>rainfall.csv</code>, city-wide series rather than sub-basin storm gauges) with 1991–2020 LPA; Jan–Jun 2025 BBMP grievances (<code>grievnace.csv</code>).</div></details>
+    <details open><summary>Data coverage &amp; known gaps (not hydraulic validation)</summary><div>${rows ? `<table><tbody>${rows.map(r => `<tr><td>${esc(r.check ?? '')}</td><td>${esc(r.result ?? '')}</td></tr>`).join('')}</tbody></table>` : '<span class="muted">validation.json not built yet.</span>'}</div></details>
+    <details><summary>What is needed for hydraulic calibration</summary><div>Calibrating physical flood depths would require sub-hourly rain-gauge time series, river stage/discharge gauge records, surveyed drain cross-sections, and historical flood-extent observations.</div></details>`;
 }
 
 // ---- layer panel -------------------------------------------------------------------------
@@ -92,8 +94,9 @@ function buildLayerPanel() {
     <label class="lrow"><input type="radio" name="base" value="sat"> Satellite</label>` +
     THEMES.map(t => `<div class="theme">${t}</div>` + LAYERS.filter(L => L.theme === t).map(L => {
       const ok = loaded.has(L.id);
+      const badgeText = L.provLabel || L.prov;
       return `<div class="lrow ${ok ? '' : 'off'}" data-id="${L.id}"><input type="checkbox" ${ok ? '' : 'disabled'} ${ok && map.getLayoutProperty(L.id, 'visibility') === 'visible' ? 'checked' : ''}>
-        <span>${esc(L.name)}</span><span class="badge ${L.prov}">${L.prov}</span>
+        <span>${esc(L.name)}</span><span class="badge ${L.prov}">${esc(badgeText)}</span>
         ${ok ? `<input type="range" min="0" max="1" step="0.05" value="${L.opacity ?? 1}" aria-label="Opacity">` : '<small>not built</small>'}</div>`;
     }).join('')).join('');
   box.onchange = e => {

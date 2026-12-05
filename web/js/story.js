@@ -5,13 +5,13 @@ import { barChart, destroyCharts, track } from './panels.js';
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const CHAPTERS = [
-  { title: '1 · Rain falls (1901–2025)', layers: ['basin', 'gba_boundary', 'waterbodies'], camera: { pitch: 0, bearing: 0 },
+  { title: '1 · Rain falls (1901–2025)', layers: ['basin', 'lakes_existing', 'lakes_lost'], camera: { pitch: 0, bearing: 0 },
     text: 'Monsoon and pre-monsoon storms across Bengaluru feed the Vrishabhavati valley. Over 125 years (1901–2025), rainfall averages 1,077 mm/yr (1991–2020 LPA), with intense spikes that overwhelm urban drains.' },
   { title: '2 · Terrain & valley divides', layers: ['subbasins', 'watersheds', 'rivers', 'slopes', 'basin'], camera: { pitch: 50, bearing: 15 },
     text: 'A ridge running north–south through Bengaluru divides the city into valleys: Hebbal and Koramangala–Challaghatta flow east toward the Ponnaiyar, while Vrishabhavati drains southwest toward the Arkavathi and Cauvery.',
     needs: ['subbasins', 'rivers'] },
-  { title: '3 · Lakes, ponds & storm drains', layers: ['primary_drains', 'secondary_drains', 'lakes_existing', 'lakes_lost', 'ponds', 'wetlands', 'basin'], camera: { pitch: 25, bearing: 0 },
-    text: 'Historically, cascading lakes and ponds slowed stormwater across the valley. Today, 80 primary drains (Raja Kaluves) and 176 secondary drains carry runoff past remaining lakes and 54 lost/encroached lake beds.',
+  { title: '3 · Lakes & storm drains', layers: ['primary_drains', 'secondary_drains', 'lakes_existing', 'lakes_lost', 'wetlands', 'basin'], camera: { pitch: 25, bearing: 0 },
+    text: 'Historically, cascading lakes and tanks slowed stormwater across the valley. Today, 80 primary drains (Raja Kaluves) and 176 secondary drains carry runoff past remaining lakes and 54 lost/encroached lake beds.',
     needs: ['primary_drains', 'lakes_existing'] },
   { title: '4 · Along the Vrishabhavati', layers: ['rivers', 'primary_drains', 'lakes_existing', 'flood_prone', 'basin'], camera: { pitch: 40, bearing: -15 },
     text: 'Follow water from the upper Vrishabhavati headwaters near Peenya and Yeshwanthpur, past the Mysore Road flood corridor and Kengeri, out toward Byramangala and the Arkavathi–Cauvery river system.',
@@ -19,8 +19,8 @@ const CHAPTERS = [
   { title: '5 · Flood hotspots & bottlenecks', layers: ['flood_prone', 'vulnerable', 'bottlenecks', 'typology', 'primary_drains', 'basin'], camera: { pitch: 0, bearing: 0 },
     text: 'Audit-mapped solid-waste blockages, stagnant drains, flood-history spots, and encroached drain edges drive recurring waterlogging across the valley. Try the Cascade Simulator tab to test what-if rainfall or channel blockages.',
     needs: ['flood_prone', 'bottlenecks'] },
-  { title: '6 · Urban pressure & grievances', layers: ['waterbodies', 'parks', 'flood_prone', 'basin'], camera: { pitch: 0, bearing: 0 },
-    text: 'Dense built-up cover leaves little soil for infiltration. Between Jan and Jun 2025, citizens filed over 6,400 water, drain, lake, and water-stagnation complaints across Bengaluru wards.',
+  { title: '6 · Urban pressure & grievances', layers: ['wards', 'lakes_lost', 'flood_prone', 'basin'], camera: { pitch: 0, bearing: 0 },
+    text: 'Dense built-up cover leaves little soil for infiltration. Between Jan and Jun 2025, citizens filed over 6,300 water, drain, lake, and water-stagnation complaints across Bengaluru wards.',
     needs: ['basin'] },
 ];
 
@@ -104,17 +104,19 @@ function rainChapter(box, d) {
 }
 
 async function drainsChapter(box) {
-  const [pd, sd, wb, pnd] = await Promise.all([
+  const [pd, sd, ex, lost] = await Promise.all([
     loadJSON('primary_drains.geojson'), loadJSON('secondary_drains.geojson'),
-    loadJSON('waterbodies.geojson'), loadJSON('ponds.geojson'),
+    loadJSON('lakes_existing.geojson'), loadJSON('lakes_lost.geojson'),
   ]);
   const pdKm = (pd?.features ?? []).reduce((a, f) => a + (f.properties.length_m || 0) / 1000, 0);
   const sdKm = (sd?.features ?? []).reduce((a, f) => a + (f.properties.length_m || 0) / 1000, 0);
+  const exHa = (ex?.features ?? []).reduce((a, f) => a + (f.properties.area_ha || 0), 0);
+  const lostHa = (lost?.features ?? []).reduce((a, f) => a + (f.properties.area_ha || 0), 0);
   box.innerHTML = `<div class="kpis">
       <div class="kpi"><b>${fmt(pd?.features?.length)}</b><span>primary drains (${fmt(pdKm, 1)} km)</span></div>
       <div class="kpi"><b>${fmt(sd?.features?.length)}</b><span>secondary drains (${fmt(sdKm, 1)} km)</span></div>
-      <div class="kpi"><b>${fmt(wb?.features?.length)}</b><span>lakes mapped</span></div>
-      <div class="kpi"><b>${fmt(pnd?.features?.length)}</b><span>ponds &amp; kuntas</span></div>
+      <div class="kpi"><b>${fmt(ex?.features?.length)}</b><span>existing lakes (${fmt(exHa, 0)} ha)</span></div>
+      <div class="kpi"><b>${fmt(lost?.features?.length)}</b><span>lost lakes (${fmt(lostHa, 0)} ha)</span></div>
     </div>
     <p class="muted">Switch to <b>Explorer</b> and click any drain or lake for its drain ID, sub-valley (<code>VV_1</code> / <code>VV_2</code>), ward, and length.</p>`;
 }
@@ -133,7 +135,7 @@ async function journeyChapter(box, api, S) {
   if (!j?.path?.length) { box.innerHTML = '<div class="notice">Journey data (<code>story.json</code>) is not built yet.</div>'; return; }
   const map = api.map, stops = j.stops, total = j.length_km;
 
-  box.innerHTML = `<div class="kpis"><div class="kpi"><b>${fmt(total, 1)} km</b><span>valley main stem</span></div><div class="kpi"><b>~${fmt(j.drop_m)} m</b><span>elevation drop</span></div></div>
+  box.innerHTML = `<div class="kpis"><div class="kpi"><b>${fmt(total, 1)} km</b><span>valley main stem</span></div><div class="kpi"><b>${fmt(j.drop_m)} m</b><span>elevation drop (Copernicus 30 m)</span></div></div>
     <div class="chartbox"><canvas id="c-prof"></canvas></div>
     <div class="stopcard" id="stopcard" aria-live="polite"></div>
     <div class="row">${reduce ? '' : '<button class="btn" id="jplay">▶ Play journey</button>'}<button class="btn ghost" id="jnext">Next stop</button><button class="btn ghost" id="jsea">Route to the sea</button></div>`;
@@ -156,8 +158,8 @@ async function journeyChapter(box, api, S) {
       { label: 'Droplet', data: [prof[0]], borderColor: '#2b9ae0', backgroundColor: '#2b9ae0', pointRadius: 7, showLine: false },
     ] },
     options: { responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
-      plugins: { legend: { display: false }, tooltip: { callbacks: { label: x => `~${fmt(x.raw.y)} m at ${fmt(x.raw.x, 1)} km` } } },
-      scales: { x: { type: 'linear', min: 0, max: total, title: { display: true, text: 'km along Vrishabhavati' } }, y: { title: { display: true, text: 'approx. m ASL' } } } },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: x => `${fmt(x.raw.y)} m ASL at ${fmt(x.raw.x, 1)} km` } } },
+      scales: { x: { type: 'linear', min: 0, max: total, title: { display: true, text: 'km along Vrishabhavati' } }, y: { title: { display: true, text: 'm ASL (Copernicus 30 m DEM)' } } } },
   }));
   const elevAt = d => { const k = prof.findIndex(p => p.x >= d); if (k <= 0) return prof[0].y; return lerp(prof[k - 1].y, prof[k].y, (d - prof[k - 1].x) / ((prof[k].x - prof[k - 1].x) || 1)); };
 
@@ -172,7 +174,7 @@ async function journeyChapter(box, api, S) {
   const card = box.querySelector('#stopcard');
   const showStop = k => {
     const s = stops[k];
-    card.innerHTML = `<h3>${esc(s.title)}</h3><div class="muted">${esc(s.sub)}</div><p class="muted">${fmt(s.km, 1)} km from headwaters · ~${fmt(s.elev)} m above sea level</p>`;
+    card.innerHTML = `<h3>${esc(s.title)}</h3><div class="muted">${esc(s.sub)}</div><p class="muted">${fmt(s.km, 1)} km from headwaters · ${fmt(s.elev)} m ASL <span class="badge Derived">Copernicus 30 m DEM</span></p>`;
   };
   const showSea = () => {
     const t = S.to_sea; if (!t?.path?.length) return;

@@ -9,7 +9,9 @@ import numpy as np
 import pandas as pd
 import rasterio
 from rasterio.mask import mask as rio_mask
+from rasterio.merge import merge as rio_merge
 from rasterio.warp import calculate_default_transform, reproject, Resampling
+import requests
 from PIL import Image
 import shapefile
 from shapely.geometry import shape, mapping, Point, LineString, Polygon, MultiPolygon
@@ -502,90 +504,205 @@ def build_cascade_graph():
     flood = json.loads((OUT / "flood_prone.geojson").read_text(encoding="utf-8"))["features"]
     vuln = json.loads((OUT / "vulnerable.geojson").read_text(encoding="utf-8"))["features"]
     lost = json.loads((OUT / "lakes_lost.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "lakes_lost.geojson").exists() else []
+    ex_lakes = json.loads((OUT / "lakes_existing.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "lakes_existing.geojson").exists() else []
+    pdrains = json.loads((OUT / "primary_drains.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "primary_drains.geojson").exists() else []
+    sdrains = json.loads((OUT / "secondary_drains.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "secondary_drains.geojson").exists() else []
     wards = json.loads((OUT / "wards.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "wards.geojson").exists() else []
     typ = json.loads((OUT / "typology.geojson").read_text(encoding="utf-8"))["features"]
 
+    dem_path = ensure_copernicus_dem()
+    wc_path = SOURCE_DIR / "tif1.tif"
     nodes = []
-    for rf in rivers:
-        p = rf["properties"]
-        buf = shape(rf["geometry"]).buffer(0.015)  # ~1.6 km corridor
-        nb = sum(1 for f in bneck if f["properties"].get("severity") == "High" and buf.intersects(shape(f["geometry"])))
-        nf = sum(1 for f in flood if buf.intersects(shape(f["geometry"])))
-        nv = sum(1 for f in vuln if buf.intersects(shape(f["geometry"])))
-        nl = sum(1 for f in lost if buf.intersects(shape(f["geometry"])))
-        nt = sum(1 for f in typ if buf.intersects(shape(f["geometry"])))
-        w_names = [f["properties"]["name"] for f in wards if buf.intersects(shape(f["geometry"]))]
-        nodes.append({
-            "id": p["id"],
-            "next": p["next"],
-            "name": p["name"],
-            "ord": p["ord"],
-            "up_km2": p["up_km2"],
-            "catch_km2": p["catch_km2"],
-            "bottlenecks": nb,
-            "flood_spots": nf,
-            "vulnerable_spots": nv,
-            "lost_lakes": nl,
-            "typology_segments": nt,
-            "wards": sorted(set(w_names))[:8],
-        })
+    with rasterio.open(dem_path) as dem, rasterio.open(wc_path) as wc:
+        dem_band = dem.read(1)
+        wc_bounds = wc.bounds
+        for rf in rivers:
+            p = rf["properties"]
+            geom = shape(rf["geometry"])
+            buf = geom.buffer(0.015)  # ~1.6 km corridor
+            coords = list(geom.coords)
+            e_ends = sample_dem_channel_min(dem, dem_band, [coords[0], coords[-1]])
+            if e_ends[0] is not None and e_ends[1] is not None:
+                slope_mpkm = round(min(40.0, max(0.0, (e_ends[0] - e_ends[1]) / max(p["len_km"], 0.2))), 2)
+            else:
+                slope_mpkm = 0.0
+
+            nb_hi = sum(1 for f in bneck if f["properties"].get("severity") == "High" and buf.intersects(shape(f["geometry"])))
+            nb_all = sum(1 for f in bneck if buf.intersects(shape(f["geometry"])))
+            nf = sum(1 for f in flood if buf.intersects(shape(f["geometry"])))
+            nv = sum(1 for f in vuln if buf.intersects(shape(f["geometry"])))
+            nl = sum(1 for f in lost if buf.intersects(shape(f["geometry"])))
+            ne = sum(1 for f in ex_lakes if buf.intersects(shape(f["geometry"])))
+            nd = sum(1 for f in pdrains + sdrains if buf.intersects(shape(f["geometry"])))
+            nt = sum(1 for f in typ if buf.intersects(shape(f["geometry"])))
+            w_names = [f["properties"]["name"] for f in wards if buf.intersects(shape(f["geometry"]))]
+
+            built_pct = None
+            bx0, by0, bx1, by1 = buf.bounds
+            if bx0 >= wc_bounds.left and bx1 <= wc_bounds.right and by0 >= wc_bounds.bottom and by1 <= wc_bounds.top:
+                try:
+                    out_img, _ = rio_mask(wc, [mapping(buf)], crop=True)
+                    vals = out_img[0]
+                    valid = vals[vals > 0]
+                    if valid.size:
+                        built_pct = round(100.0 * float((valid == 50).sum()) / float(valid.size), 1)
+                except Exception:
+                    pass
+
+            nodes.append({
+                "id": p["id"],
+                "next": p["next"],
+                "name": p["name"],
+                "ord": p["ord"],
+                "up_km2": p["up_km2"],
+                "catch_km2": p["catch_km2"],
+                "slope_mpkm": slope_mpkm,
+                "built_up_pct": built_pct,
+                "bottlenecks": nb_hi,
+                "audit_points": nb_all,
+                "drains": nd,
+                "has_audit_data": bool(nb_all > 0 or nd > 0),
+                "flood_spots": nf,
+                "vulnerable_spots": nv,
+                "lost_lakes": nl,
+                "existing_lakes": ne,
+                "typology_segments": nt,
+                "wards": sorted(set(w_names))[:8],
+            })
     write_json(OUT / "cascade.json", {"nodes": nodes})
+
+
+def ensure_copernicus_dem():
+    """Return path to clipped Copernicus GLO-30 (30 m) DEM, downloading COG tiles if needed."""
+    out_tif = SOURCE_DIR / "copernicus_dem_30m.tif"
+    if out_tif.exists():
+        return out_tif
+    raw_dem = RAW / "copernicus_dem"
+    raw_dem.mkdir(parents=True, exist_ok=True)
+    tiles = [
+        ("N12_00_E077_00", "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N12_00_E077_00_DEM/Copernicus_DSM_COG_10_N12_00_E077_00_DEM.tif"),
+        ("N13_00_E077_00", "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N13_00_E077_00_DEM/Copernicus_DSM_COG_10_N13_00_E077_00_DEM.tif"),
+    ]
+    srcs_paths = []
+    for name, url in tiles:
+        p = raw_dem / f"{name}.tif"
+        if not p.exists():
+            print(f"  Downloading Copernicus GLO-30 tile {name}...")
+            with requests.get(url, stream=True, timeout=120) as resp:
+                resp.raise_for_status()
+                with open(p, "wb") as fh:
+                    for chunk in resp.iter_content(1024 * 256):
+                        fh.write(chunk)
+        srcs_paths.append(p)
+    srcs = [rasterio.open(p) for p in srcs_paths]
+    arr, trans = rio_merge(srcs, bounds=(77.36, 12.78, 77.63, 13.07))
+    prof = srcs[0].profile.copy()
+    prof.update(driver="GTiff", height=arr.shape[1], width=arr.shape[2], transform=trans, compress="lzw")
+    for s in srcs:
+        s.close()
+    with rasterio.open(out_tif, "w", **prof) as dst:
+        dst.write(arr)
+    return out_tif
+
+
+def sample_dem_channel_min(dem, band, pts):
+    """Sample 3x3 pixel minimum (~90 m valley-floor bed) from Copernicus 30 m DSM to reduce bridge/building spikes."""
+    out = []
+    h, w = band.shape
+    for lon, lat in pts:
+        r, c = dem.index(lon, lat)
+        r0, r1 = max(0, r - 1), min(h, r + 2)
+        c0, c1 = max(0, c - 1), min(w, c + 2)
+        window = band[r0:r1, c0:c1]
+        out.append(round(float(window.min()), 1) if window.size else None)
+    return out
 
 
 def build_hydro_and_story(vrish_geom, ws_features):
     print("3. Building HydroRIVERS topology, sea route, and journey story...")
-    sf = shapefile.Reader(str(RAW / "hydrosheds/HydroRIVERS_v10_as_shp/HydroRIVERS_v10_as.shp"))
-    vrish_ids = set(HYBAS_VRISH_IDS)
+    hydro_shp = RAW / "hydrosheds/HydroRIVERS_v10_as_shp/HydroRIVERS_v10_as.shp"
+    dem_path = ensure_copernicus_dem()
 
-    vrish_reaches = {}
-    for sr in sf.iterShapeRecords(bbox=vrish_geom.buffer(0.05).bounds):
-        rec = sr.record.as_dict()
-        g = shape(sr.shape.__geo_interface__)
-        if rec["HYBAS_L12"] in vrish_ids or g.intersects(vrish_geom):
-            vrish_reaches[rec["HYRIV_ID"]] = (rec, g)
+    if hydro_shp.exists():
+        sf = shapefile.Reader(str(hydro_shp))
+        vrish_ids = set(HYBAS_VRISH_IDS)
 
-    river_feats = []
-    for rid, (rec, g) in vrish_reaches.items():
-        nxt = rec["NEXT_DOWN"] if rec["NEXT_DOWN"] in vrish_reaches else 0
-        river_feats.append(feature(g, {
-            "id": rid,
-            "next": nxt,
-            "ord": rec["ORD_STRA"],
-            "up_km2": rec["UPLAND_SKM"],
-            "catch_km2": rec["CATCH_SKM"],
-            "len_km": rec["LENGTH_KM"],
-            "to_mouth_km": round(max(0.0, rec["DIST_DN_KM"] - 556.1), 1),
-            "q_mod": rec["DIS_AV_CMS"],
-            "ws": rec["HYBAS_L12"],
-            "name": "Vrishabhavati River" if rid in (41350008, 41350007, 41350291, 41350665, 41351251) else f"Vrishabhavati Tributary {rid}",
-        }))
-    write_geojson(OUT / "rivers.geojson", river_feats)
+        vrish_reaches = {}
+        for sr in sf.iterShapeRecords(bbox=vrish_geom.buffer(0.05).bounds):
+            rec = sr.record.as_dict()
+            g = shape(sr.shape.__geo_interface__)
+            if rec["HYBAS_L12"] in vrish_ids or g.intersects(vrish_geom):
+                vrish_reaches[rec["HYRIV_ID"]] = (rec, g)
 
-    # Trace main stem inside Vrishabhavati: 41350008 -> 41350007 -> 41350291 -> 41350665 -> 41351251
-    stem_ids = [41350008, 41350007, 41350291, 41350665, 41351251]
-    path = []
-    for sid in stem_ids:
-        if sid not in vrish_reaches:
-            continue
-        coords = list(vrish_reaches[sid][1].coords)
-        if not path:
-            path.extend(coords)
-        else:
-            if haversine_km(path[-1], coords[0]) < 0.5:
-                path.extend(coords[1:])
-            else:
+        river_feats = []
+        for rid, (rec, g) in vrish_reaches.items():
+            nxt = rec["NEXT_DOWN"] if rec["NEXT_DOWN"] in vrish_reaches else 0
+            river_feats.append(feature(g, {
+                "id": rid,
+                "next": nxt,
+                "ord": rec["ORD_STRA"],
+                "up_km2": rec["UPLAND_SKM"],
+                "catch_km2": rec["CATCH_SKM"],
+                "len_km": rec["LENGTH_KM"],
+                "to_mouth_km": round(max(0.0, rec["DIST_DN_KM"] - 556.1), 1),
+                "q_mod": rec["DIS_AV_CMS"],
+                "ws": rec["HYBAS_L12"],
+                "name": "Vrishabhavati River" if rid in (41350008, 41350007, 41350291, 41350665, 41351251) else f"Vrishabhavati Tributary {rid}",
+            }))
+        write_geojson(OUT / "rivers.geojson", river_feats)
+
+        # Trace main stem inside Vrishabhavati: 41350008 -> 41350007 -> 41350291 -> 41350665 -> 41351251
+        stem_ids = [41350008, 41350007, 41350291, 41350665, 41351251]
+        path = []
+        for sid in stem_ids:
+            if sid not in vrish_reaches:
+                continue
+            coords = list(vrish_reaches[sid][1].coords)
+            if not path:
                 path.extend(coords)
+            else:
+                if haversine_km(path[-1], coords[0]) < 0.5:
+                    path.extend(coords[1:])
+                else:
+                    path.extend(coords)
+
+        # Trace downstream to the Bay of Bengal using HydroRIVERS NEXT_DOWN
+        by_id = {}
+        for sr in sf.iterShapeRecords(bbox=(76.5, 10.5, 80.2, 13.5)):
+            rec = sr.record.as_dict()
+            by_id[rec["HYRIV_ID"]] = (rec, sr.shape.points)
+        cur = vrish_reaches[MOUTH_REACH_ID][0]["NEXT_DOWN"] if MOUTH_REACH_ID in vrish_reaches else None
+        sea_pts = []
+        sea_reaches = 0
+        seen = set()
+        while cur and cur in by_id and cur not in seen:
+            seen.add(cur)
+            rec, pts = by_id[cur]
+            sea_reaches += 1
+            sea_pts.extend(pts[::max(1, len(pts) // 4)] if len(pts) > 4 else pts)
+            cur = rec["NEXT_DOWN"]
+        sea_len = sum(haversine_km(a, b) for a, b in zip(sea_pts[:-1], sea_pts[1:])) if len(sea_pts) > 1 else 556.0
+        to_sea = {
+            "path": [[round(p[0], 4), round(p[1], 4)] for p in sea_pts],
+            "length_km": round(sea_len),
+            "reaches": sea_reaches,
+        }
+    else:
+        print("  HydroSHEDS raw shapefile not present; reusing existing rivers.geojson & sea route...")
+        existing_story = json.loads((OUT / "story.json").read_text(encoding="utf-8"))
+        path = [tuple(p) for p in existing_story["journey"]["path"]]
+        to_sea = existing_story["to_sea"]
 
     km = [0.0]
     for a, b in zip(path[:-1], path[1:]):
         km.append(round(km[-1] + haversine_km(a, b), 2))
     total_km = km[-1]
 
-    # Sample synthetic/estimated elevation along Vrishabhavati (~930m headwaters in N Bengaluru -> ~720m outlet near Byramangala)
-    # Note: mod-foundation_DEM.tif is an RGBA visual hillshade rather than raw metres, so report elevation drop cleanly from Bangalore/Vrishabhavati relief or omit misleading exact m.
-    # Let's build profile smoothly from ~920 m (Peenya/Yeshwanthpur ridge) to ~735 m (Byramangala outlet)
-    n_pts = len(path)
-    profile = [[km[i], round(920 - 185 * (km[i] / max(total_km, 1e-6)) ** 0.85)] for i in range(n_pts)]
+    # Sample real elevation along the Vrishabhavati main stem from Copernicus GLO-30 (30 m) DEM
+    with rasterio.open(dem_path) as dem:
+        dem_band = dem.read(1)
+        elevs = sample_dem_channel_min(dem, dem_band, path)
+    profile = [[km[i], round(elevs[i])] for i in range(len(path))]
 
     # Key stops snapped along the main stem
     targets = [
@@ -608,23 +725,6 @@ def build_hydro_and_story(vrish_geom, ws_features):
             "i": best_i,
         })
 
-    # Trace downstream to the Bay of Bengal using HydroRIVERS NEXT_DOWN
-    by_id = {}
-    for sr in sf.iterShapeRecords(bbox=(76.5, 10.5, 80.2, 13.5)):
-        rec = sr.record.as_dict()
-        by_id[rec["HYRIV_ID"]] = (rec, sr.shape.points)
-    cur = vrish_reaches[MOUTH_REACH_ID][0]["NEXT_DOWN"] if MOUTH_REACH_ID in vrish_reaches else None
-    sea_pts = []
-    sea_reaches = 0
-    seen = set()
-    while cur and cur in by_id and cur not in seen:
-        seen.add(cur)
-        rec, pts = by_id[cur]
-        sea_reaches += 1
-        sea_pts.extend(pts[::max(1, len(pts) // 4)] if len(pts) > 4 else pts)
-        cur = rec["NEXT_DOWN"]
-    sea_len = sum(haversine_km(a, b) for a, b in zip(sea_pts[:-1], sea_pts[1:])) if len(sea_pts) > 1 else 556.0
-
     write_json(OUT / "story.json", {
         "journey": {
             "path": [[round(p[0], 5), round(p[1], 5)] for p in path],
@@ -632,13 +732,10 @@ def build_hydro_and_story(vrish_geom, ws_features):
             "profile": profile,
             "length_km": round(total_km, 1),
             "drop_m": round(profile[0][1] - profile[-1][1]),
+            "elev_source": "Copernicus GLO-30 (30 m) DEM",
             "stops": stops,
         },
-        "to_sea": {
-            "path": [[round(p[0], 4), round(p[1], 4)] for p in sea_pts],
-            "length_km": round(sea_len),
-            "reaches": sea_reaches,
-        },
+        "to_sea": to_sea,
     })
     return ws_features
 
@@ -710,10 +807,13 @@ def build_rasters_and_zonal(vrish_geom, ws_features):
         e_lon, s_lat = tr.transform(right, bottom)
         bounds_meta["worldcover"] = [[round(w_lon, 5), round(n_lat, 5)], [round(e_lon, 5), round(n_lat, 5)], [round(e_lon, 5), round(s_lat, 5)], [round(w_lon, 5), round(s_lat, 5)]]
 
-        # Compute zonal WorldCover & WorldPop stats per Vrishabhavati watershed
+        # Compute zonal WorldCover, Copernicus 30 m DEM, & WorldPop stats per Vrishabhavati watershed
         zonal_ws = {}
+        existing_zonal = json.loads((OUT / "zonal.json").read_text(encoding="utf-8")).get("watersheds", {}) if (OUT / "zonal.json").exists() else {}
         wp_path = RAW / "worldpop/ind_ppp_2020_1km_Aggregated_UNadj.tif"
         wp_src = rasterio.open(wp_path) if wp_path.exists() else None
+        dem_path = ensure_copernicus_dem()
+        dem_src = rasterio.open(dem_path)
         for wf in ws_features:
             wid = str(wf["properties"]["id"])
             geom = [wf["geometry"]]
@@ -733,7 +833,7 @@ def build_rasters_and_zonal(vrish_geom, ws_features):
                         lc_shares["40"] = lc_shares["Cropland"]
             except Exception:
                 pass
-            pop_val = None
+            pop_val = existing_zonal.get(wid, {}).get("pop")
             if wp_src is not None:
                 try:
                     wimg, _ = rio_mask(wp_src, geom, crop=True)
@@ -742,14 +842,39 @@ def build_rasters_and_zonal(vrish_geom, ws_features):
                     pop_val = round(float(wvals.sum()))
                 except Exception:
                     pass
+
+            # Real elevation & slope from Copernicus GLO-30 (30 m) DEM
+            d_img, d_trans = rio_mask(dem_src, geom, crop=True, nodata=-9999)
+            d_arr = d_img[0]
+            d_valid = d_arr[d_arr > -9000]
+            elev_stats = None
+            slope_deg = None
+            if d_valid.size:
+                elev_stats = {
+                    "min": round(float(d_valid.min()), 1),
+                    "max": round(float(d_valid.max()), 1),
+                    "mean": round(float(d_valid.mean()), 1),
+                }
+                res_x, res_y = d_trans.a, abs(d_trans.e)
+                dx = res_x * 111320.0 * math.cos(math.radians(12.95))
+                dy = res_y * 110574.0
+                d_f = np.where(d_arr > -9000, d_arr, np.nan)
+                gy, gx = np.gradient(d_f, dy, dx)
+                slp = np.degrees(np.arctan(np.hypot(gx, gy)))
+                slp_v = slp[np.isfinite(slp)]
+                if slp_v.size:
+                    slope_deg = round(float(slp_v.mean()), 2)
+
             zonal_ws[wid] = {
                 "area_km2": wf["properties"]["area_km2"],
                 "rain": {"normal": 1077},
-                "elev": {"min": 735, "max": 920, "mean": 845} if wid == "4121591400" else {"min": 830, "max": 940, "mean": 895},
-                "slope": 2.4,
+                "elev": elev_stats,
+                "elev_source": "Copernicus GLO-30 (30 m) DEM",
+                "slope": slope_deg,
                 "pop": pop_val,
                 "lc": lc_shares,
             }
+        dem_src.close()
         if wp_src is not None:
             wp_src.close()
 
@@ -879,13 +1004,17 @@ def build_rainfall_and_grievances():
 
 
 def build_validation():
+    casc = json.loads((OUT / "cascade.json").read_text(encoding="utf-8"))["nodes"]
+    gr = json.loads((OUT / "grievances_summary.json").read_text(encoding="utf-8"))
+    n_tot = len(casc)
+    n_aud = sum(1 for n in casc if n.get("has_audit_data"))
     write_json(OUT / "validation.json", [
-        {"check": "Vrishabhavati boundary (HydroBASINS L12)", "result": "2 sub-basins (285.6 km²), 64.3% inside GBA boundary"},
-        {"check": "Primary & Secondary drains", "result": "80 primary + 176 secondary drains in Vrishabhavati Valley"},
-        {"check": "Drain typology coverage", "result": "424 edge-typology segments matched to Vrishabhavati drains"},
-        {"check": "Flood & vulnerability hotspots", "result": "25 flood-prone & 75 vulnerable points inside Vrishabhavati (+ buffer)"},
-        {"check": "Rainfall series (1901–2025)", "result": "125 complete annual records; 1991–2020 LPA = 1,077.1 mm"},
-        {"check": "Civic grievances (Jan–Jun 2025)", "result": "126,974 BBMP complaints; 6,434 water/drain/lake issues; 24 Vrishabhavati wards matched"},
+        {"check": "Elevation & slope source", "result": "Computed from Copernicus GLO-30 (30 m) DEM; mod-foundation_DEM.tif is visual hillshade only"},
+        {"check": "Cascade model status", "result": "Uncalibrated rule-based prioritisation index (not calibrated against historical flood depths)"},
+        {"check": "Field-audit spatial coverage", "result": f"{n_aud} of {n_tot} river reaches have BBMP drain/audit points; {n_tot - n_aud} outer reaches lack field audit data"},
+        {"check": "Rainfall & gauge gap", "result": "1901–2025 city-wide monthly series (1991–2020 LPA = 1,077.1 mm); no sub-hourly storm gauges or stream gauges"},
+        {"check": "WorldCover 10 m footprint", "result": "tif1.tif covers central/eastern urban corridor; western outer reaches lie outside raster extent"},
+        {"check": "Civic grievances (Jan–Jun 2025)", "result": f"{gr['total_complaints']:,} BBMP complaints ({gr['water_drain_complaints']:,} water/drain/lake; {gr['vrish_ward_water_complaints']:,} in {len(gr['vrish_wards'])} matched Vrishabhavati wards)"},
     ])
 
 

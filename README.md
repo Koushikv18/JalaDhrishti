@@ -17,10 +17,10 @@ The dashboard brings together valley boundaries, stormwater drains (Raja Kaluves
 | View | Purpose |
 | --- | --- |
 | **Valley Story** | 6-chapter guided walkthrough covering 1901–2025 rainfall, terrain & valley divides, lakes & stormwater drains, an animated river journey to the Bay of Bengal, flood hotspots & bottlenecks, and urban pressure. |
-| **Cascade Simulator** | What-if simulator with a rainfall intensity slider (`40–200 mm/day`) and channel blockage selector that scores downstream reaches, highlights priority wards, and lists preventive actions. |
-| **Explorer** | Toggleable 23-layer map with search, feature inspection, upstream/downstream HydroRIVERS reach tracing, and sub-basin land-cover/population summaries. |
+| **Cascade Simulator** | What-if prioritisation simulator with a rainfall slider (`40–200 mm/day`) and channel blockage selector that computes a non-saturating 0–100 priority index combining HydroRIVERS accumulation, Copernicus 30 m slope, upstream cascade propagation, and field-audit/lost-lake pressures. |
+| **Explorer** | Toggleable 17-layer map (with optional context layers off by default) featuring search, feature inspection, upstream/downstream HydroRIVERS reach tracing, and sub-basin land-cover/DEM/population summaries. |
 | **Rain & Grievances** | 125-year rainfall statistics (1991–2020 LPA = 1,077.1 mm, El Niño / La Niña comparison) and Jan–Jun 2025 BBMP water/drain/lake grievance analysis across matched Vrishabhavati wards. |
-| **Sources** | Data provenance badges (`Observed`, `Derived`, `Estimated`, `Modelled`, `Reference`) and dataset validation checks. |
+| **Sources** | Data provenance badges (`Observed`, `Derived`, `Estimated`, `Modelled`, `Reference`, `Reference / visual only`), Copernicus 30 m DEM vs visual-hillshade transparency, field-audit coverage, and hydraulic calibration gaps. |
 
 ---
 
@@ -36,15 +36,16 @@ All Vrishabhavati source datasets live in `Vrishabhavati-main/` (plus `Vrishabha
 | **Field-audit bottlenecks** | `mod_extra/form-1.csv`, `form-2.csv`, `form-3.csv` | `bottlenecks.geojson` (285) | Geolocated drain audits: stagnant water, solid waste in drains, obstructed culverts, and community flood history. |
 | **Lakes, ponds, wetlands & green cover** | `mod_extra/lakes_existing.geojson`, `lakes_lost.geojson`; `lakes.kml`, `bbmp lakes.kml`, `urban and rural lakes.kmz`, `ponds.kml`, `wetlands.kml`, `bbmp parks.kml`, `ecosensitive zones.kml` | `lakes_existing.geojson` (69), `lakes_lost.geojson` (54), `waterbodies.geojson` (180), `bbmp_lakes.geojson` (67), `ponds.geojson` (282), `wetlands.geojson` (48), `parks.geojson` (532), `ecosensitive.geojson` (1) | Captures both existing water bodies and lost/encroached lake beds. |
 | **Flood & vulnerability hotspots** | `flood prone.kml`, `culnerable.kml`, `slopes.kml` | `flood_prone.geojson` (40), `vulnerable.geojson` (89), `slopes.geojson` (125) | 25 flood-prone points and 75 vulnerable spots fall directly inside the valley boundary (rest in immediate buffer). |
-| **Rasters & zonal stats** | `mod-foundation_DEM.tif`, `tif1.tif` (ESA WorldCover 10 m), `data_raw/worldpop/ind_ppp_2020_1km_Aggregated_UNadj.tif` | `img/dem.png`, `img/worldcover.png`, `img/bounds.json`, `zonal.json` | Reprojected to Web Mercator (`EPSG:3857`) for map overlays and per-subbasin land cover & population totals. |
+| **DEM, elevation & slopes** | `Vrishabhavati-main/copernicus_dem_30m.tif` (Copernicus GLO-30 30 m), `mod-foundation_DEM.tif` | `story.json`, `zonal.json`, `cascade.json`, `img/dem.png` | River elevation profile, sub-basin elevation/slope stats, and reach slopes are computed from **Copernicus GLO-30 (30 m) DEM**; `mod-foundation_DEM.tif` is retained strictly as a `Reference / visual only` hillshade overlay. |
+| **Rasters & zonal stats** | `tif1.tif` (ESA WorldCover 10 m), `data_raw/worldpop/ind_ppp_2020_1km_Aggregated_UNadj.tif`, `copernicus_dem_30m.tif` | `img/bounds.json`, `zonal.json` | Per-subbasin land-cover shares, WorldPop population totals, and Copernicus 30 m elevation/slope stats. |
 | **Rainfall (1901–2025)** | `rainfall.csv` | `rain_summary.json` | 125-year monthly/annual series with 1991–2020 LPA (`1,077.1 mm`) and El Niño / La Niña flags. |
-| **Wards & BBMP grievances** | `mod_extra/gba_wards.geojson`, `grievnace.csv` | `wards.geojson` (204), `grievances_summary.json` | 126,974 total complaints (Jan–Jun 2025); 6,434 water/drain/lake complaints; 24 matched Vrishabhavati wards. |
-| **Cascade network graph** | Derived from `rivers`, `bottlenecks`, `flood_prone`, `vulnerable`, `lakes_lost`, `typology`, `wards` | `cascade.json` | Reach-level attributes for rule-based upstream-to-downstream risk simulation. |
+| **Wards & BBMP grievances** | `mod_extra/gba_wards.geojson`, `grievnace.csv` | `wards.geojson` (204), `grievances_summary.json` | 126,974 total complaints (Jan–Jun 2025); 6,352 water/drain/lake complaints; 24 matched Vrishabhavati wards. |
+| **Cascade network graph** | Derived from `rivers`, `copernicus_dem_30m.tif`, `tif1.tif`, `bottlenecks`, `flood_prone`, `vulnerable`, `lakes_existing`, `lakes_lost`, `typology`, `wards` | `cascade.json` | Reach-level hydrological & field-audit attributes for the non-saturating **AQUA CASCADE** prioritisation index. |
 
 ### Known Data Limitations
-- `mod-foundation_DEM.tif` is a 4-band visual RGBA hillshade (`0–255`), not raw elevation in metres. Computing physical flood depths requires a numeric DEM (e.g., Copernicus 30 m / SRTM / Cartosat).
+- `mod-foundation_DEM.tif` is a 4-band visual RGBA hillshade (`Reference / visual only`), not elevation in metres; all elevation and slope figures use **Copernicus GLO-30 (30 m) DEM**.
 - `rainfall.csv` is a city-wide monthly series (no per-station daily storm gauges or live water-level sensors).
-- `cascade.json` uses a **rule-based susceptibility model**, not a calibrated hydraulic model.
+- `cascade.json` drives an **uncalibrated rule-based prioritisation index**, not a calibrated hydraulic flood-depth model; 8 of 17 outer reaches lie outside the BBMP drain/field-audit footprint and are flagged `"No audit data"`.
 
 ---
 
