@@ -224,7 +224,7 @@ async function renderSources() {
   panel.innerHTML = `<h2>Sources &amp; Methodology</h2>
     <p>Every layer carries a provenance badge so measured data is not mistaken for an estimate or visual reference.</p>
     <p>${['Observed', 'Derived', 'Estimated', 'Modelled', 'Reference'].map(b => `<span class="badge ${b}">${b}</span>`).join(' ')}</p>
-    <div class="notice"><b>Transparency note:</b> <code>Terrain hillshade (DEM)</code> (<code>mod-foundation_DEM.tif</code>) is a <b>Reference / visual only</b> RGBA hillshade and cannot be measured from. All river elevation profiles, sub-basin elevation ranges, and terrain slopes are computed from <b>Copernicus GLO-30 (30 m) DEM</b>. The <b>AQUA CASCADE</b> simulator splits uncalibrated SCS-CN routed conveyance volume from area-normalised local waterlogging risk.</div>
+    <div class="notice"><b>Transparency note:</b> <code>Terrain hillshade (DEM)</code> (<code>mod-foundation_DEM.tif</code>) is a <b>Reference / visual only</b> RGBA hillshade and cannot be measured from. All river elevation profiles, sub-basin elevation ranges, and terrain slopes are computed from <b>Copernicus GLO-30 (30 m) DEM</b>. The <b>AQUA CASCADE</b> simulator splits uncalibrated SCS-CN routed conveyance volume from area-normalised local waterlogging risk. Plan costs, crew speeds and lead times are placeholders.</div>
     <details open><summary>Validation (grievances vs index)</summary><div>
       ${gv && loc && rte ? `<p><b>Diagnosis:</b> ${esc(gv.diagnosis)}</p>
         <p class="muted">${esc(gv.method)}</p>

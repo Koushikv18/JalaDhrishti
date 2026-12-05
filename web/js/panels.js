@@ -1,5 +1,12 @@
 // Side-panel content shared by views: rainfall & grievance review, feature cards, reach/watershed cards.
 import { loadJSON, esc, fmt } from './data.js';
+import { scsRunoffMm, buildCascadeGraph, simulateCascade, aggregateInterventions } from './model.js';
+import {
+  buildInterventionCatalogue, optimisePlan, runBaselines, runBudgetSweep,
+  planToCsv, CREW_TYPES, CREW_LABELS,
+} from './plan.js';
+
+export { scsRunoffMm, buildCascadeGraph, simulateCascade };
 
 const charts = [];
 export const track = c => (charts.push(c), c);
@@ -182,89 +189,7 @@ export function reachCard(p, trace, stats, zonal) {
     <h3>Upstream area statistics</h3>${statsBlock(stats, z?.lc, z)}`;
 }
 
-// ---- AQUA CASCADE: SCS-CN Runoff Physics & Prioritisation Simulator ----------------------------
-export function scsRunoffMm(rainMm, cn) {
-  if (rainMm <= 0 || !cn || cn <= 0) return 0;
-  const s = (25400 / cn) - 254;
-  const ia = 0.2 * s;
-  return rainMm <= ia ? 0 : ((rainMm - ia) ** 2) / (rainMm + 0.8 * s);
-}
-
-export function buildCascadeGraph(casc) {
-  const byId = new Map(casc.nodes.map(n => [n.id, n]));
-  const kids = new Map(casc.nodes.map(n => [n.id, []]));
-  for (const n of casc.nodes) if (n.next && kids.has(n.next)) kids.get(n.next).push(n.id);
-  const indeg = new Map(casc.nodes.map(n => [n.id, kids.get(n.id).length]));
-  const queue = [...indeg.entries()].filter(([, d]) => d === 0).map(([id]) => id);
-  const topoOrder = [];
-  for (let i = 0; i < queue.length; i++) {
-    const u = queue[i];
-    topoOrder.push(u);
-    const nxt = byId.get(u)?.next;
-    if (nxt && indeg.has(nxt)) {
-      const rem = indeg.get(nxt) - 1;
-      indeg.set(nxt, rem);
-      if (rem === 0) queue.push(nxt);
-    }
-  }
-  return { byId, kids, topoOrder };
-}
-
-export function simulateCascade(casc, graph, { rainMm, blockId = null, depthM = 1.0, restoredIds = new Set(), clearedIds = new Set(), desiltedIds = new Set() }) {
-  const { byId, kids, topoOrder } = graph;
-  const downHops = new Map();
-  if (blockId && byId.has(blockId)) {
-    let cur = byId.get(blockId).next, hop = 1;
-    while (cur && byId.has(cur) && !downHops.has(cur)) {
-      downHops.set(cur, hop++);
-      cur = byId.get(cur).next;
-    }
-  }
-
-  const routedM3 = new Map();
-  const localM3 = new Map();
-  const runoffMm = new Map();
-  const storedM3 = new Map();
-  const scores = new Map();
-
-  for (const nid of topoOrder) {
-    const n = byId.get(nid);
-    const qMm = scsRunoffMm(rainMm, n.cn);
-    const locM3 = qMm * (n.catch_km2 || 0) * 1000;
-    const upM3 = (kids.get(nid) || []).reduce((acc, k) => acc + (routedM3.get(k) || 0), 0);
-
-    const exRetFrac = Math.min(0.20, 0.02 * (n.existing_lakes || 0));
-    const restoreCapM3 = restoredIds.has(nid) ? (n.lost_lake_ha || 0) * 10000 * depthM : 0;
-    const grossM3 = locM3 + upM3;
-    const retM3 = Math.min(grossM3 * 0.85, grossM3 * exRetFrac + restoreCapM3);
-    const netM3 = Math.max(0, grossM3 - retM3);
-
-    const effBottlenecks = clearedIds.has(nid) ? 0 : (n.bottlenecks || 0);
-    const desiltFactor = desiltedIds.has(nid) ? 0.65 : 1.0;
-
-    // Secondary 0-99 prioritisation index derived from routed SCS-CN runoff volume (primary) + slope & obstructions
-    const q24M3s = netM3 / 86400;
-    const volStress = 26.0 * Math.log1p(q24M3s / 4.0) * desiltFactor;
-    const flatBonus = 5.0 / (1.0 + (n.slope_mpkm ?? 5.0) / 5.0);
-    const bEff = effBottlenecks + 0.2 * Math.max(0, (n.audit_points || 0) - (n.bottlenecks || 0));
-    const localStress = (
-      11.0 * Math.log1p(bEff / 3.0)
-      + 8.0 * Math.log1p(((n.flood_spots || 0) + 0.3 * (n.vulnerable_spots || 0)) / 3.0)
-      + 5.0 * Math.log1p((n.typology_segments || 0) / 40.0)
-    ) * Math.min(1.5, rainMm / 100);
-    const blockSurge = nid === blockId ? 30.0 : downHops.has(nid) ? 18.0 * (0.72 ** (downHops.get(nid) - 1)) : 0.0;
-
-    const raw = volStress + flatBonus + localStress + blockSurge;
-    const score = Math.min(99, Math.round(100.0 * (1.0 - Math.exp(-raw / 55.0))));
-
-    runoffMm.set(nid, qMm);
-    localM3.set(nid, locM3);
-    routedM3.set(nid, netM3);
-    storedM3.set(nid, retM3);
-    scores.set(nid, score);
-  }
-  return { runoffMm, localM3, routedM3, storedM3, scores };
-}
+// ---- AQUA CASCADE: Physics in ./model.js & Constrained Planner in ./plan.js ----------------
 
 function downstreamSet(byId, startId) {
   const s = new Set();

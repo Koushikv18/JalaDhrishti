@@ -750,6 +750,200 @@ def build_cascade_graph():
     })
 
 
+def build_interventions_and_assumptions():
+    """Build web/data/interventions.json and editable placeholder web/data/assumptions.json."""
+    rivers = json.loads((OUT / "rivers.geojson").read_text(encoding="utf-8"))["features"]
+    lost = json.loads((OUT / "lakes_lost.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "lakes_lost.geojson").exists() else []
+    bneck = json.loads((OUT / "bottlenecks.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "bottlenecks.geojson").exists() else []
+    typ = json.loads((OUT / "typology.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "typology.geojson").exists() else []
+    vuln = json.loads((OUT / "vulnerable.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "vulnerable.geojson").exists() else []
+    flood = json.loads((OUT / "flood_prone.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "flood_prone.geojson").exists() else []
+    wards = json.loads((OUT / "wards.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "wards.geojson").exists() else []
+    ws_gj = json.loads((OUT / "watersheds.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "watersheds.geojson").exists() else []
+
+    reach_geoms = [(f["properties"]["id"], shape(f["geometry"]), f["properties"].get("name", "")) for f in rivers]
+    ws_geoms = [(f["properties"]["id"], shape(f["geometry"]), f["properties"].get("name", "")) for f in ws_gj]
+    ward_geoms = [(f["properties"].get("name", ""), shape(f["geometry"])) for f in wards]
+    vuln_pts = [shape(f["geometry"]).centroid for f in vuln]
+    flood_pts = [shape(f["geometry"]).centroid for f in flood]
+    enc_segs = [f for f in typ if f["properties"].get("code") in ("t4", "t8")]
+    enc_geoms = [shape(f["geometry"]) for f in enc_segs]
+
+    def nearest_reach(g):
+        pt = g.centroid
+        rid, _, _ = min(reach_geoms, key=lambda x: pt.distance(x[1]))
+        return rid
+
+    def find_subbasin(pt):
+        for wid, wg, wname in ws_geoms:
+            if wg.contains(pt):
+                return wid
+        if ws_geoms:
+            return min(ws_geoms, key=lambda x: pt.distance(x[1]))[0]
+        return None
+
+    def find_ward(pt):
+        for wname, wg in ward_geoms:
+            if wg.contains(pt):
+                return wname
+        return ""
+
+    def vuln_counts(pt):
+        nv = sum(1 for vp in vuln_pts if pt.distance(vp) <= 0.005)
+        nf = sum(1 for fp in flood_pts if pt.distance(fp) <= 0.005)
+        return nv, nf
+
+    # Precompute reaches with encroached drain edges (t4 / t8 inside 0.015 deg reach buffer)
+    enc_by_reach = {}
+    for rid, rgeom, _ in reach_geoms:
+        rbuf = rgeom.buffer(0.015)
+        hits = []
+        len_km = 0.0
+        for f, eg in zip(enc_segs, enc_geoms):
+            if rbuf.intersects(eg):
+                hits.append(eg)
+                len_km += eg.intersection(rbuf).length * 111.0
+        if hits:
+            enc_by_reach[rid] = (len(hits), round(max(0.05, len_km), 3), hits)
+
+    candidates = []
+
+    # 1. Lost lake restoration (inside Vrishabhavati valley)
+    for idx, f in enumerate(lost):
+        if not f["properties"].get("in_vrishabhavati"):
+            continue
+        geom = shape(f["geometry"])
+        pt = geom.centroid
+        rid = nearest_reach(geom)
+        nv, nf = vuln_counts(pt)
+        candidates.append({
+            "id": f"lake_{idx}",
+            "type": "lake_restoration",
+            "name": f["properties"].get("name") or f"Lost lake #{idx + 1}",
+            "lat": round(pt.y, 5),
+            "lon": round(pt.x, 5),
+            "reach": rid,
+            "subbasin": find_subbasin(pt),
+            "ward": find_ward(pt),
+            "area_ha": round(float(f["properties"].get("area_ha", 1.0)), 2),
+            "near_vulnerable": nv,
+            "near_flood": nf,
+            "prerequisite": None,
+        })
+
+    # 2. Encroachment removal (one per reach with encroached drain edges t4/t8)
+    for rid, rgeom, rname in reach_geoms:
+        if rid not in enc_by_reach:
+            continue
+        n_seg, len_km, hits = enc_by_reach[rid]
+        pt = rgeom.interpolate(0.5, normalized=True)
+        nv, nf = vuln_counts(pt)
+        candidates.append({
+            "id": f"encroach_{rid}",
+            "type": "encroachment_removal",
+            "name": f"{rname} ({rid}) encroached edges ({n_seg} segs, {len_km:.2f} km)",
+            "lat": round(pt.y, 5),
+            "lon": round(pt.x, 5),
+            "reach": rid,
+            "subbasin": find_subbasin(pt),
+            "ward": find_ward(pt),
+            "encroached_segments": n_seg,
+            "encroached_km": len_km,
+            "near_vulnerable": nv,
+            "near_flood": nf,
+            "prerequisite": None,
+        })
+
+    # 3. Bottleneck clearing (one per point in bottlenecks.geojson)
+    for idx, f in enumerate(bneck):
+        p = f["properties"]
+        geom = shape(f["geometry"])
+        pt = geom.centroid
+        rid = nearest_reach(geom)
+        sev = p.get("severity") or "Observed"
+        src = p.get("source_form") or ""
+        issue = p.get("issue") or p.get("name") or f"Bottleneck #{idx + 1}"
+        is_structural = ("Form 1" in src) or any(k in issue.lower() for k in ("culvert", "bridge", "slab", "narrow", "block"))
+        prereq = None
+        if rid in enc_by_reach and (is_structural or sev == "High"):
+            if any(pt.distance(eg) <= 0.003 for eg in enc_by_reach[rid][2]):
+                prereq = f"encroach_{rid}"
+        nv, nf = vuln_counts(pt)
+        candidates.append({
+            "id": f"bneck_{idx}",
+            "type": "bottleneck_clearing",
+            "name": f"{issue} (Reach {rid})",
+            "lat": round(pt.y, 5),
+            "lon": round(pt.x, 5),
+            "reach": rid,
+            "subbasin": find_subbasin(pt),
+            "ward": find_ward(pt),
+            "severity": sev,
+            "source_form": src,
+            "is_structural": bool(is_structural),
+            "near_vulnerable": nv,
+            "near_flood": nf,
+            "prerequisite": prereq,
+        })
+
+    ph_note = "placeholder: replace with BBMP schedule of rates or ward engineer input"
+    assumptions_items = [
+        {"id": "lake_cost_base_lakh", "category": "cost", "name": "Lake restoration fixed cost", "value": 25.0, "unit": "Rs lakh", "note": ph_note},
+        {"id": "lake_cost_per_ha_lakh", "category": "cost", "name": "Lake restoration variable cost", "value": 18.0, "unit": "Rs lakh/ha", "note": ph_note},
+        {"id": "lake_crew_days_base", "category": "schedule", "name": "Lake restoration base crew-days", "value": 12.0, "unit": "crew-days", "note": ph_note},
+        {"id": "lake_crew_days_per_ha", "category": "schedule", "name": "Lake restoration variable crew-days", "value": 3.0, "unit": "crew-days/ha", "note": ph_note},
+        {"id": "lake_lead_days", "category": "schedule", "name": "Lake restoration lead time (tendering)", "value": 28.0, "unit": "days", "note": ph_note},
+
+        {"id": "bottleneck_cost_high_lakh", "category": "cost", "name": "High-severity bottleneck clearing cost", "value": 8.0, "unit": "Rs lakh", "note": ph_note},
+        {"id": "bottleneck_cost_other_lakh", "category": "cost", "name": "Medium/Observed bottleneck clearing cost", "value": 3.5, "unit": "Rs lakh", "note": ph_note},
+        {"id": "bottleneck_cost_civil_lakh", "category": "cost", "name": "Structural culvert bottleneck cost", "value": 14.0, "unit": "Rs lakh", "note": ph_note},
+        {"id": "bottleneck_crew_days_high", "category": "schedule", "name": "High-severity bottleneck crew-days", "value": 6.0, "unit": "crew-days", "note": ph_note},
+        {"id": "bottleneck_crew_days_other", "category": "schedule", "name": "Medium/Observed bottleneck crew-days", "value": 3.0, "unit": "crew-days", "note": ph_note},
+        {"id": "bottleneck_crew_days_civil", "category": "schedule", "name": "Structural culvert bottleneck crew-days", "value": 10.0, "unit": "crew-days", "note": ph_note},
+        {"id": "bottleneck_lead_days_desilt", "category": "schedule", "name": "Bottleneck desilting lead time", "value": 3.0, "unit": "days", "note": ph_note},
+        {"id": "bottleneck_lead_days_civil", "category": "schedule", "name": "Structural bottleneck lead time", "value": 12.0, "unit": "days", "note": ph_note},
+
+        {"id": "encroach_cost_base_lakh", "category": "cost", "name": "Encroachment removal fixed cost", "value": 6.0, "unit": "Rs lakh", "note": ph_note},
+        {"id": "encroach_cost_per_km_lakh", "category": "cost", "name": "Encroachment removal variable cost", "value": 12.0, "unit": "Rs lakh/km", "note": ph_note},
+        {"id": "encroach_crew_days_base", "category": "schedule", "name": "Encroachment removal base crew-days", "value": 10.0, "unit": "crew-days", "note": ph_note},
+        {"id": "encroach_crew_days_per_km", "category": "schedule", "name": "Encroachment removal variable crew-days", "value": 8.0, "unit": "crew-days/km", "note": ph_note},
+        {"id": "encroach_lead_days", "category": "schedule", "name": "Encroachment notice/legal lead time", "value": 20.0, "unit": "days", "note": ph_note},
+
+        {"id": "reach_base_capacity_ml_per_km2", "category": "hydraulics", "name": "Open channel capacity factor (drainage area)", "value": 22.0, "unit": "ML/km2", "note": ph_note},
+        {"id": "reach_order_capacity_ml", "category": "hydraulics", "name": "Channel order capacity bonus", "value": 120.0, "unit": "ML/order", "note": ph_note},
+        {"id": "bottleneck_capacity_penalty_pct", "category": "hydraulics", "name": "Capacity loss per high bottleneck (capped)", "value": 5.0, "unit": "%", "note": ph_note},
+        {"id": "encroachment_capacity_penalty_pct", "category": "hydraulics", "name": "Capacity loss per encroached reach", "value": 18.0, "unit": "%", "note": ph_note},
+        {"id": "blockage_capacity_factor", "category": "hydraulics", "name": "Blocked reach residual capacity factor", "value": 0.35, "unit": "ratio", "note": ph_note},
+        {"id": "street_ponding_fraction", "category": "hydraulics", "name": "Overflow fraction ponded locally off-channel", "value": 0.35, "unit": "ratio", "note": ph_note},
+        {"id": "lake_max_retention_fraction", "category": "hydraulics", "name": "Max fraction of reach inflow stored by lakes", "value": 0.85, "unit": "ratio", "note": ph_note},
+        {"id": "desilt_capacity_bonus_pct", "category": "hydraulics", "name": "Channel capacity gain when desilted", "value": 12.0, "unit": "%", "note": ph_note},
+
+        {"id": "default_budget_lakh", "category": "constraints", "name": "Default total budget", "value": 400.0, "unit": "Rs lakh", "note": ph_note},
+        {"id": "default_deadline_days", "category": "constraints", "name": "Default days to monsoon deadline", "value": 60.0, "unit": "days", "note": ph_note},
+        {"id": "default_work_days_per_week", "category": "constraints", "name": "Working days per week", "value": 6.0, "unit": "days/week", "note": ph_note},
+        {"id": "default_weather_loss_pct", "category": "constraints", "name": "Weather / access lost days", "value": 15.0, "unit": "%", "note": ph_note},
+        {"id": "default_crews_desilting", "category": "constraints", "name": "Desilting crews available", "value": 2.0, "unit": "crews", "note": ph_note},
+        {"id": "default_crews_civil", "category": "constraints", "name": "Civil crews available", "value": 2.0, "unit": "crews", "note": ph_note},
+        {"id": "default_crews_enforcement", "category": "constraints", "name": "Enforcement teams available", "value": 2.0, "unit": "crews", "note": ph_note},
+        {"id": "default_crews_lake", "category": "constraints", "name": "Lake contractors available", "value": 2.0, "unit": "crews", "note": ph_note},
+        {"id": "default_priority_weight", "category": "constraints", "name": "Vulnerable & flood-prone priority weight", "value": 0.0, "unit": "weight", "note": ph_note},
+    ]
+
+    write_json(OUT / "assumptions.json", {
+        "note": "Every cost, duration, crew count, lead time, and capacity factor below is a placeholder: replace with BBMP schedule of rates or ward engineer input.",
+        "items": assumptions_items,
+    })
+    write_json(OUT / "interventions.json", {
+        "summary": {
+            "total": len(candidates),
+            "lake_restoration": sum(1 for c in candidates if c["type"] == "lake_restoration"),
+            "bottleneck_clearing": sum(1 for c in candidates if c["type"] == "bottleneck_clearing"),
+            "encroachment_removal": sum(1 for c in candidates if c["type"] == "encroachment_removal"),
+        },
+        "candidates": candidates,
+    })
+
+
 def ensure_copernicus_dem():
     """Return path to clipped Copernicus GLO-30 (30 m) DEM, downloading COG tiles if needed."""
     out_tif = SOURCE_DIR / "copernicus_dem_30m.tif"
@@ -1444,6 +1638,7 @@ def main():
     build_mod_extra_layers(vrish_geom, vrish_buf)
     build_hydro_and_story(vrish_geom, ws_features)
     build_cascade_graph()
+    build_interventions_and_assumptions()
     build_rasters_and_zonal(vrish_geom, ws_features)
     build_rainfall_and_grievances()
     build_validation()

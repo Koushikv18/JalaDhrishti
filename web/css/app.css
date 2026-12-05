@@ -80,3 +80,24 @@ details>div{padding:8px 12px}
 .source-card .src-top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 .source-card a{color:var(--blue);font-weight:600;text-decoration:none}
 .source-card a:hover{text-decoration:underline}
+.badge.Placeholder{background:#8b5e34}
+.plan-card{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:10px 0;background:var(--bg)}
+.plan-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;margin:6px 0;font-size:12px}
+.plan-grid label{display:flex;flex-direction:column;gap:2px}
+.plan-grid input,.plan-grid select{font:inherit;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--card);width:100%}
+.crew-util{margin:6px 0;font-size:12px}
+.crew-bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin:2px 0 6px}
+.crew-bar i{display:block;height:100%;background:var(--green)}
+.gantt-row{display:flex;align-items:center;gap:6px;font-size:11px;margin:3px 0}
+.gantt-lbl{width:118px;flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gantt-track{flex:1;position:relative;height:14px;background:var(--line);border-radius:4px;overflow:hidden}
+.gantt-seg{position:absolute;top:1px;bottom:1px;border-radius:3px;background:var(--blue);color:#fff;font-size:9px;line-height:12px;padding:0 3px;overflow:hidden;white-space:nowrap}
+@media print{
+  @page{size:A4 portrait;margin:10mm}
+  body{background:#fff;color:#000}
+  .topbar,.mapcard,.steps,.navrow,#c-forecast-btn,#c-manual-btn,#c-sensors-details,#c-clear-fixes,#p-run-btn,#p-csv-btn,#p-print-btn,.no-print{display:none!important}
+  .layout{display:block!important;padding:0!important}
+  .sidepanel{border:0!important;padding:0!important;overflow:visible!important;max-height:none!important}
+  .chartbox{height:150px!important}
+  details:not([open]){display:none!important}
+}

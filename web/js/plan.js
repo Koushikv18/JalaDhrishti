@@ -1,0 +1,646 @@
+// AQUA CASCADE constrained Plan Generator (pure ES module; runs in browser and Node)
+import { toAssumptionsMap, aggregateInterventions, runWaterBalance } from './model.js';
+
+export const CREW_TYPES = [
+  'desilting_crew',
+  'civil_crew',
+  'enforcement_team',
+  'lake_contractor',
+];
+
+export const CREW_LABELS = {
+  desilting_crew: 'Desilting crew',
+  civil_crew: 'Civil crew',
+  enforcement_team: 'Enforcement team',
+  lake_contractor: 'Lake contractor',
+};
+
+const round1 = v => Math.round(v * 10) / 10;
+const round2 = v => Math.round(v * 100) / 100;
+
+// Deterministic PRNG (Mulberry32) so baseline random feasible plans are 100% reproducible
+export function mulberry32(seed = 42) {
+  let a = seed >>> 0;
+  return function next() {
+    a |= 0;
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function buildInterventionCatalogue(interventionsData, assumptionsJson = null) {
+  const a = toAssumptionsMap(assumptionsJson);
+  const raw = interventionsData?.candidates || [];
+  return raw.map(c => {
+    let cost = 0;
+    let crew_type = 'desilting_crew';
+    let crew_days = 1;
+    let lead_time_days = 0;
+
+    if (c.type === 'lake_restoration') {
+      const ha = Math.max(0.1, Number(c.area_ha) || 1.0);
+      cost = round2(a.lake_cost_base_lakh + a.lake_cost_per_ha_lakh * ha);
+      crew_type = 'lake_contractor';
+      crew_days = round1(a.lake_crew_days_base + a.lake_crew_days_per_ha * ha);
+      lead_time_days = Math.max(0, Math.round(a.lake_lead_days));
+    } else if (c.type === 'encroachment_removal') {
+      const km = Math.max(0.05, Number(c.encroached_km) || 0.2);
+      cost = round2(a.encroach_cost_base_lakh + a.encroach_cost_per_km_lakh * km);
+      crew_type = 'enforcement_team';
+      crew_days = round1(a.encroach_crew_days_base + a.encroach_crew_days_per_km * km);
+      lead_time_days = Math.max(0, Math.round(a.encroach_lead_days));
+    } else {
+      const structural = Boolean(c.is_structural);
+      const sev = c.severity || 'Observed';
+      crew_type = structural ? 'civil_crew' : 'desilting_crew';
+      cost = round2(
+        structural ? a.bottleneck_cost_civil_lakh
+          : sev === 'High' ? a.bottleneck_cost_high_lakh
+            : a.bottleneck_cost_other_lakh
+      );
+      crew_days = round1(
+        structural ? a.bottleneck_crew_days_civil
+          : sev === 'High' ? a.bottleneck_crew_days_high
+            : a.bottleneck_crew_days_other
+      );
+      lead_time_days = Math.max(0, Math.round(
+        structural ? a.bottleneck_lead_days_civil : a.bottleneck_lead_days_desilt
+      ));
+    }
+
+    const vulnScore = (Number(c.near_flood) || 0) * 2 + (Number(c.near_vulnerable) || 0);
+    return {
+      ...c,
+      cost,
+      crew_type,
+      crew_days,
+      lead_time_days,
+      vuln_score: vulnScore,
+    };
+  });
+}
+
+export function normalizeConstraints(constraints = {}, assumptionsJson = null) {
+  const a = toAssumptionsMap(assumptionsJson);
+  const crewsIn = constraints.crews || {};
+  return {
+    rainMm: Number.isFinite(Number(constraints.rainMm)) ? Number(constraints.rainMm) : 100,
+    depthM: Number.isFinite(Number(constraints.depthM)) ? Number(constraints.depthM) : 1.0,
+    blockId: constraints.blockId ? Number(constraints.blockId) : null,
+    budgetLakh: Math.max(0, Number(constraints.budgetLakh ?? a.default_budget_lakh)),
+    deadlineDays: Math.max(1, Math.round(Number(constraints.deadlineDays ?? a.default_deadline_days))),
+    workDaysPerWeek: Math.min(7, Math.max(1, Number(constraints.workDaysPerWeek ?? a.default_work_days_per_week))),
+    weatherLossPct: Math.min(90, Math.max(0, Number(constraints.weatherLossPct ?? a.default_weather_loss_pct))),
+    priorityWeight: Math.max(0, Number(constraints.priorityWeight ?? a.default_priority_weight)),
+    subbasinSpread: Boolean(constraints.subbasinSpread),
+    crews: {
+      desilting_crew: Math.max(0, Math.round(Number(crewsIn.desilting_crew ?? a.default_crews_desilting))),
+      civil_crew: Math.max(0, Math.round(Number(crewsIn.civil_crew ?? a.default_crews_civil))),
+      enforcement_team: Math.max(0, Math.round(Number(crewsIn.enforcement_team ?? a.default_crews_enforcement))),
+      lake_contractor: Math.max(0, Math.round(Number(crewsIn.lake_contractor ?? a.default_crews_lake))),
+    },
+    pinnedIds: constraints.pinnedIds instanceof Set ? constraints.pinnedIds : new Set(constraints.pinnedIds || []),
+    excludedIds: constraints.excludedIds instanceof Set ? constraints.excludedIds : new Set(constraints.excludedIds || []),
+  };
+}
+
+export function effectiveCalendarDays(crewDays, workDaysPerWeek, weatherLossPct) {
+  const effRate = Math.max(0.05, (workDaysPerWeek / 7) * (1 - weatherLossPct / 100));
+  return Math.max(1, Math.ceil(crewDays / effRate));
+}
+
+// Schedule an ordered list of selected interventions respecting lead times, prerequisites, crew counts, and deadline
+export function schedulePlan(selectedItems, byId, constraints) {
+  const { deadlineDays, workDaysPerWeek, weatherLossPct, crews } = constraints;
+  const crewSlots = {};
+  for (const ct of CREW_TYPES) {
+    crewSlots[ct] = Array(crews[ct] || 0).fill(0);
+  }
+
+  // Sort prerequisites before dependents while keeping caller priority order otherwise
+  const selectedIds = new Set(selectedItems.map(it => it.id));
+  const ordered = [];
+  const placed = new Set();
+  let remaining = [...selectedItems];
+  let safety = remaining.length + 2;
+  while (remaining.length && safety-- > 0) {
+    const nextRem = [];
+    for (const it of remaining) {
+      if (!it.prerequisite || !selectedIds.has(it.prerequisite) || placed.has(it.prerequisite)) {
+        ordered.push(it);
+        placed.add(it.id);
+      } else {
+        nextRem.push(it);
+      }
+    }
+    remaining = nextRem;
+  }
+  for (const it of remaining) ordered.push(it);
+
+  const endById = new Map();
+  const schedule = [];
+  const unscheduled = [];
+  const busyCrewDays = { desilting_crew: 0, civil_crew: 0, enforcement_team: 0, lake_contractor: 0 };
+
+  for (const it of ordered) {
+    const slots = crewSlots[it.crew_type] || [];
+    if (!slots.length) {
+      unscheduled.push({ id: it.id, reason: `No ${CREW_LABELS[it.crew_type] || it.crew_type} crews available`, limitType: 'crews' });
+      continue;
+    }
+    if (it.prerequisite && !endById.has(it.prerequisite)) {
+      const pName = byId?.get(it.prerequisite)?.name || it.prerequisite;
+      unscheduled.push({ id: it.id, reason: `Prerequisite unscheduled (${pName})`, limitType: 'prerequisite' });
+      continue;
+    }
+
+    // Find earliest-free crew of required type
+    let bestIdx = 0;
+    for (let i = 1; i < slots.length; i++) {
+      if (slots[i] < slots[bestIdx]) bestIdx = i;
+    }
+    const prereqEnd = it.prerequisite ? (endById.get(it.prerequisite) || 0) : 0;
+    const calDays = effectiveCalendarDays(it.crew_days, workDaysPerWeek, weatherLossPct);
+    const startDay = Math.max(slots[bestIdx], it.lead_time_days || 0, prereqEnd);
+    const endDay = startDay + calDays;
+
+    if (endDay > deadlineDays) {
+      const limitType = (it.lead_time_days || 0) + calDays > deadlineDays
+        ? 'lead_time'
+        : (slots[bestIdx] > (it.lead_time_days || 0) ? 'crews' : 'deadline');
+      unscheduled.push({
+        id: it.id,
+        reason: `Finishes day ${endDay} > ${deadlineDays}-day deadline`,
+        neededDay: endDay,
+        limitType,
+      });
+      continue;
+    }
+
+    slots[bestIdx] = endDay;
+    endById.set(it.id, endDay);
+    busyCrewDays[it.crew_type] += it.crew_days;
+    schedule.push({
+      ...it,
+      crew: `${CREW_LABELS[it.crew_type] || it.crew_type} #${bestIdx + 1}`,
+      crew_slot: bestIdx + 1,
+      calendar_days: calDays,
+      start_day: startDay,
+      end_day: endDay,
+    });
+  }
+
+  const effRate = Math.max(0.05, (workDaysPerWeek / 7) * (1 - weatherLossPct / 100));
+  const totalCapCrewDays = deadlineDays * effRate;
+  const utilisationByCrew = {};
+  for (const ct of CREW_TYPES) {
+    const avail = (crews[ct] || 0) * totalCapCrewDays;
+    utilisationByCrew[ct] = {
+      label: CREW_LABELS[ct],
+      crews: crews[ct] || 0,
+      busyCrewDays: round1(busyCrewDays[ct]),
+      availableCrewDays: round1(avail),
+      utilisationPct: avail > 0 ? Math.min(100, round1(100 * busyCrewDays[ct] / avail)) : 0,
+    };
+  }
+
+  return {
+    feasible: unscheduled.length === 0,
+    schedule,
+    unscheduled,
+    crewSlots,
+    utilisationByCrew,
+    makespanDays: schedule.reduce((m, s) => Math.max(m, s.end_day), 0),
+  };
+}
+
+function getEncroachedSet(catalogue) {
+  return new Set(catalogue.filter(c => c.type === 'encroachment_removal').map(c => c.reach));
+}
+
+export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstraints = {}) {
+  const constraints = normalizeConstraints(rawConstraints, assumptionsJson);
+  const byId = new Map(catalogue.map(c => [c.id, c]));
+  const encroachedReaches = getEncroachedSet(catalogue);
+  const simBaseArgs = {
+    rainMm: constraints.rainMm,
+    blockId: constraints.blockId,
+    depthM: constraints.depthM,
+    assumptions: assumptionsJson,
+    encroachedReaches,
+  };
+
+  const baselineSim = runWaterBalance(casc, graph, simBaseArgs);
+  const baselineOverflowML = baselineSim.totalOverflowML;
+
+  const selected = [];
+  const selectedIds = new Set();
+  const warnings = [];
+  let spentCost = 0;
+
+  // Apply pinned items first if valid & feasible
+  for (const pid of constraints.pinnedIds) {
+    const item = byId.get(pid);
+    if (!item || constraints.excludedIds.has(pid) || selectedIds.has(pid)) continue;
+    const bundle = [];
+    if (item.prerequisite && !selectedIds.has(item.prerequisite)) {
+      const pre = byId.get(item.prerequisite);
+      if (pre && !constraints.excludedIds.has(pre.id)) bundle.push(pre);
+    }
+    bundle.push(item);
+    const bCost = bundle.reduce((s, x) => s + x.cost, 0);
+    if (spentCost + bCost > constraints.budgetLakh + 1e-6) {
+      warnings.push(`Pinned "${item.name}" skipped: exceeds remaining budget.`);
+      continue;
+    }
+    const trialSched = schedulePlan([...selected, ...bundle], byId, constraints);
+    if (!trialSched.feasible) {
+      const why = trialSched.unscheduled[0]?.reason || 'schedule constraint';
+      warnings.push(`Pinned "${item.name}" skipped: ${why}.`);
+      continue;
+    }
+    for (const x of bundle) {
+      selected.push(x);
+      selectedIds.add(x.id);
+    }
+    spentCost = round2(spentCost + bCost);
+  }
+
+  let curSim = runWaterBalance(casc, graph, {
+    ...simBaseArgs,
+    ...aggregateInterventions(selected),
+  });
+
+  // Track sub-basins for optional spread balance
+  const allSubbasins = [...new Set(catalogue.map(c => c.subbasin).filter(Boolean))];
+  const spendBySubbasin = new Map(allSubbasins.map(sb => [sb, 0]));
+  for (const it of selected) {
+    if (it.subbasin) spendBySubbasin.set(it.subbasin, (spendBySubbasin.get(it.subbasin) || 0) + it.cost);
+  }
+
+  let topBlockedCandidate = null;
+  let stepLimit = 120;
+
+  while (stepLimit-- > 0) {
+    const remBudget = constraints.budgetLakh - spentCost;
+    if (remBudget <= 0.01) break;
+
+    // Cache water-balance evaluations per equivalence key in this iteration for speed
+    const evalCache = new Map();
+    const candidatesScored = [];
+
+    for (const item of catalogue) {
+      if (selectedIds.has(item.id) || constraints.excludedIds.has(item.id)) continue;
+
+      const bundle = [];
+      if (item.prerequisite && !selectedIds.has(item.prerequisite)) {
+        const pre = byId.get(item.prerequisite);
+        if (!pre || constraints.excludedIds.has(pre.id)) continue;
+        bundle.push(pre);
+      }
+      bundle.push(item);
+
+      const bCost = bundle.reduce((s, x) => s + x.cost, 0);
+      if (bCost <= 0) continue;
+
+      const cacheKey = bundle.map(x => `${x.type}:${x.reach}:${x.area_ha || 0}:${x.severity || ''}`).join('|');
+      let trialSim = evalCache.get(cacheKey);
+      if (!trialSim) {
+        trialSim = runWaterBalance(casc, graph, {
+          ...simBaseArgs,
+          ...aggregateInterventions([...selected, ...bundle]),
+        });
+        evalCache.set(cacheKey, trialSim);
+      }
+
+      const ovSavedML = curSim.totalOverflowML - trialSim.totalOverflowML;
+      const vulnBonus = bundle.reduce((s, x) => s + (x.vuln_score || 0), 0) * constraints.priorityWeight * 5.0;
+      if (ovSavedML < -0.001) continue; // never pick an action that worsens total overflow
+      if (ovSavedML <= 0.001 && vulnBonus <= 0) continue;
+
+      let spreadFactor = 1.0;
+      if (constraints.subbasinSpread && allSubbasins.length > 1 && item.subbasin) {
+        const sbSpent = spendBySubbasin.get(item.subbasin) || 0;
+        const sbMin = Math.min(...allSubbasins.map(sb => spendBySubbasin.get(sb) || 0));
+        if (sbSpent > constraints.budgetLakh * 0.65 && sbMin < constraints.budgetLakh * 0.25) {
+          spreadFactor = 0.05; // strongly prefer serving under-served sub-basin
+        }
+      }
+
+      const scorePerLakh = ((ovSavedML + vulnBonus) * spreadFactor) / bCost;
+      candidatesScored.push({ item, bundle, bCost, ovSavedML, trialSim, scorePerLakh });
+    }
+
+    if (!candidatesScored.length) break;
+    candidatesScored.sort((a, b) => b.scorePerLakh - a.scorePerLakh);
+
+    let picked = null;
+    for (const cand of candidatesScored) {
+      if (cand.bCost > remBudget + 1e-6) {
+        if (!topBlockedCandidate) {
+          topBlockedCandidate = {
+            name: cand.item.name,
+            reason: 'budget',
+            shortfallLakh: round2(cand.bCost - remBudget),
+            potentialML: round1(cand.ovSavedML),
+          };
+        }
+        continue;
+      }
+      const trialSched = schedulePlan([...selected, ...cand.bundle], byId, constraints);
+      if (!trialSched.feasible) {
+        if (!topBlockedCandidate) {
+          const u = trialSched.unscheduled[0];
+          topBlockedCandidate = {
+            name: cand.item.name,
+            reason: u?.limitType || 'deadline',
+            detail: u?.reason || 'schedule limit',
+            potentialML: round1(cand.ovSavedML),
+          };
+        }
+        continue;
+      }
+      picked = { cand, sched: trialSched };
+      break;
+    }
+
+    if (!picked) break;
+
+    for (const x of picked.cand.bundle) {
+      selected.push(x);
+      selectedIds.add(x.id);
+      if (x.subbasin) spendBySubbasin.set(x.subbasin, (spendBySubbasin.get(x.subbasin) || 0) + x.cost);
+    }
+    spentCost = round2(spentCost + picked.cand.bCost);
+    curSim = picked.cand.trialSim;
+  }
+
+  // Replay final schedule to attach per-step overflow avoided & downstream-increase warnings
+  const finalSched = schedulePlan(selected, byId, constraints);
+  const actions = [];
+  let prevSim = baselineSim;
+  const downstreamWarnings = [];
+
+  for (let i = 0; i < finalSched.schedule.length; i++) {
+    const sItem = finalSched.schedule[i];
+    const prefixSim = runWaterBalance(casc, graph, {
+      ...simBaseArgs,
+      ...aggregateInterventions(finalSched.schedule.slice(0, i + 1)),
+    });
+    const stepSavedML = round2(prevSim.totalOverflowML - prefixSim.totalOverflowML);
+    let maxDownInc = 0;
+    let incReach = null;
+    for (const n of casc.nodes) {
+      const diffML = ((prefixSim.overflowM3.get(n.id) || 0) - (prevSim.overflowM3.get(n.id) || 0)) / 1000;
+      if (diffML > 0.05 && diffML > maxDownInc) {
+        maxDownInc = round2(diffML);
+        incReach = n;
+      }
+    }
+    if (incReach) {
+      downstreamWarnings.push({
+        actionRank: i + 1,
+        actionName: sItem.name,
+        reach: incReach.id,
+        reachName: incReach.name,
+        increaseML: maxDownInc,
+      });
+    }
+    actions.push({
+      rank: i + 1,
+      id: sItem.id,
+      type: sItem.type,
+      name: sItem.name,
+      lat: sItem.lat,
+      lon: sItem.lon,
+      reach: sItem.reach,
+      subbasin: sItem.subbasin,
+      ward: sItem.ward || '',
+      cost: sItem.cost,
+      crew_type: sItem.crew_type,
+      crew: sItem.crew,
+      crew_days: sItem.crew_days,
+      lead_time_days: sItem.lead_time_days,
+      start_day: sItem.start_day,
+      end_day: sItem.end_day,
+      overflow_avoided_ML: stepSavedML,
+      downstream_increase_ML: maxDownInc,
+    });
+    prevSim = prefixSim;
+  }
+
+  // End-to-end vs baseline downstream check too (catches net residual downstream rise)
+  for (const n of casc.nodes) {
+    const netDiffML = ((curSim.overflowM3.get(n.id) || 0) - (baselineSim.overflowM3.get(n.id) || 0)) / 1000;
+    if (netDiffML > 0.05 && !downstreamWarnings.some(w => w.reach === n.id)) {
+      downstreamWarnings.push({
+        actionRank: null,
+        actionName: 'Combined plan net effect',
+        reach: n.id,
+        reachName: n.name,
+        increaseML: round2(netDiffML),
+      });
+    }
+  }
+
+  // Plain-language binding constraint message
+  let bindingConstraint = {
+    factor: 'none',
+    message: actions.length
+      ? 'All helpful interventions under current limits are scheduled.'
+      : 'No overflow-reducing action fits the current rainfall, budget, crew, or deadline constraints.',
+  };
+  if (baselineOverflowML <= 0.01) {
+    bindingConstraint = {
+      factor: 'rainfall',
+      message: `No channel overflow occurs at ${constraints.rainMm} mm/day under open capacity assumptions.`,
+    };
+  } else if (topBlockedCandidate) {
+    if (topBlockedCandidate.reason === 'budget') {
+      bindingConstraint = {
+        factor: 'budget',
+        message: `Budget limit reached (₹${round1(spentCost)} of ₹${constraints.budgetLakh} lakh spent). Adding ₹${topBlockedCandidate.shortfallLakh} lakh more unlocks "${topBlockedCandidate.name}" (+${topBlockedCandidate.potentialML} ML avoided).`,
+      };
+    } else if (topBlockedCandidate.reason === 'crews') {
+      bindingConstraint = {
+        factor: 'crews',
+        message: `Crew capacity full before day ${constraints.deadlineDays}: "${topBlockedCandidate.name}" (${topBlockedCandidate.detail}) waited for an available crew.`,
+      };
+    } else if (topBlockedCandidate.reason === 'lead_time') {
+      bindingConstraint = {
+        factor: 'lead_time',
+        message: `Lead-time limit before monsoon (${constraints.deadlineDays} days): "${topBlockedCandidate.name}" (${topBlockedCandidate.detail}) needs a longer notice/tendering window.`,
+      };
+    } else {
+      bindingConstraint = {
+        factor: 'deadline',
+        message: `Deadline (${constraints.deadlineDays} days) stopped "${topBlockedCandidate.name}" (${topBlockedCandidate.detail}).`,
+      };
+    }
+  } else if (spentCost >= constraints.budgetLakh * 0.95) {
+    bindingConstraint = {
+      factor: 'budget',
+      message: `Budget is effectively exhausted (₹${round1(spentCost)} / ₹${constraints.budgetLakh} lakh used).`,
+    };
+  }
+
+  const totalCostLakh = round2(actions.reduce((s, a) => s + a.cost, 0));
+  const afterOverflowML = round2(curSim.totalOverflowML);
+  const overflowAvoidedML = round2(Math.max(0, baselineOverflowML - afterOverflowML));
+
+  return {
+    constraints,
+    baselineSim,
+    afterSim: curSim,
+    baselineOverflowML: round2(baselineOverflowML),
+    afterOverflowML,
+    overflowAvoidedML,
+    totalCostLakh,
+    budgetUtilisationPct: constraints.budgetLakh > 0 ? round1(100 * totalCostLakh / constraints.budgetLakh) : 0,
+    actions,
+    schedule: finalSched,
+    crewUtilisation: finalSched.utilisationByCrew,
+    bindingConstraint,
+    downstreamWarnings,
+    warnings,
+    spendBySubbasin: Object.fromEntries(spendBySubbasin),
+  };
+}
+
+export function runBaselines(casc, graph, catalogue, assumptionsJson, rawConstraints = {}, { randomRuns = 200, seed = 42 } = {}) {
+  const constraints = normalizeConstraints(rawConstraints, assumptionsJson);
+  const byId = new Map(catalogue.map(c => [c.id, c]));
+  const encroachedReaches = getEncroachedSet(catalogue);
+  const simBaseArgs = {
+    rainMm: constraints.rainMm,
+    blockId: constraints.blockId,
+    depthM: constraints.depthM,
+    assumptions: assumptionsJson,
+    encroachedReaches,
+  };
+  const baseSim = runWaterBalance(casc, graph, simBaseArgs);
+
+  // Baseline 1: "Most bottlenecks first" (naive severity-first ignoring hydraulic position/cost ratio)
+  const sevRank = c => (c.type === 'bottleneck_clearing' ? (c.severity === 'High' ? 3 : 2) : c.type === 'encroachment_removal' ? 1 : 0);
+  const naiveOrder = [...catalogue]
+    .filter(c => !constraints.excludedIds.has(c.id))
+    .sort((a, b) => sevRank(b) - sevRank(a) || a.cost - b.cost);
+  const naiveSel = [];
+  let naiveCost = 0;
+  for (const item of naiveOrder) {
+    if (naiveCost + item.cost > constraints.budgetLakh + 1e-6) continue;
+    const trial = schedulePlan([...naiveSel, item], byId, constraints);
+    if (trial.feasible) {
+      naiveSel.push(item);
+      naiveCost += item.cost;
+    }
+  }
+  const naiveSim = runWaterBalance(casc, graph, { ...simBaseArgs, ...aggregateInterventions(naiveSel) });
+  const bottlenecksFirstAvoidedML = round2(Math.max(0, baseSim.totalOverflowML - naiveSim.totalOverflowML));
+
+  // Baseline 2: Average of 200 deterministic seeded random feasible plans
+  const rand = mulberry32(seed);
+  const eligible = catalogue.filter(c => !constraints.excludedIds.has(c.id) && c.cost <= constraints.budgetLakh);
+  let randSumML = 0;
+  let randBestML = 0;
+
+  for (let r = 0; r < randomRuns; r++) {
+    const arr = [...eligible];
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    // Fast incremental slot packing (identical constraints to schedulePlan)
+    const picked = [];
+    const pickedIds = new Set();
+    let cost = 0;
+    const effRate = Math.max(0.05, (constraints.workDaysPerWeek / 7) * (1 - constraints.weatherLossPct / 100));
+    const slots = {
+      desilting_crew: Array(constraints.crews.desilting_crew).fill(0),
+      civil_crew: Array(constraints.crews.civil_crew).fill(0),
+      enforcement_team: Array(constraints.crews.enforcement_team).fill(0),
+      lake_contractor: Array(constraints.crews.lake_contractor).fill(0),
+    };
+    const endMap = new Map();
+
+    for (const item of arr) {
+      if (cost + item.cost > constraints.budgetLakh + 1e-6) continue;
+      if (item.prerequisite && !pickedIds.has(item.prerequisite)) continue;
+      const cSlots = slots[item.crew_type];
+      if (!cSlots || !cSlots.length) continue;
+      let bIdx = 0;
+      for (let k = 1; k < cSlots.length; k++) if (cSlots[k] < cSlots[bIdx]) bIdx = k;
+      const calDays = Math.max(1, Math.ceil(item.crew_days / effRate));
+      const pEnd = item.prerequisite ? (endMap.get(item.prerequisite) || 0) : 0;
+      const startD = Math.max(cSlots[bIdx], item.lead_time_days || 0, pEnd);
+      const endD = startD + calDays;
+      if (endD > constraints.deadlineDays) continue;
+
+      cSlots[bIdx] = endD;
+      endMap.set(item.id, endD);
+      picked.push(item);
+      pickedIds.add(item.id);
+      cost += item.cost;
+    }
+
+    const rSim = runWaterBalance(casc, graph, { ...simBaseArgs, ...aggregateInterventions(picked) });
+    const saved = Math.max(0, baseSim.totalOverflowML - rSim.totalOverflowML);
+    randSumML += saved;
+    if (saved > randBestML) randBestML = saved;
+  }
+
+  return {
+    bottlenecksFirstAvoidedML,
+    bottlenecksFirstCount: naiveSel.length,
+    randomMeanAvoidedML: round2(randSumML / Math.max(1, randomRuns)),
+    randomBestAvoidedML: round2(randBestML),
+    randomRuns,
+    seed,
+  };
+}
+
+export function runBudgetSweep(casc, graph, catalogue, assumptionsJson, rawConstraints = {}, points = 10) {
+  const constraints = normalizeConstraints(rawConstraints, assumptionsJson);
+  const maxBudget = Math.max(20, constraints.budgetLakh * 2);
+  const sweep = [];
+  for (let i = 0; i < points; i++) {
+    const b = round1((i * maxBudget) / Math.max(1, points - 1));
+    const res = optimisePlan(casc, graph, catalogue, assumptionsJson, { ...rawConstraints, budgetLakh: b });
+    sweep.push({
+      budgetLakh: b,
+      overflowAvoidedML: res.overflowAvoidedML,
+      afterOverflowML: res.afterOverflowML,
+      costUsedLakh: res.totalCostLakh,
+      actionCount: res.actions.length,
+    });
+  }
+  return sweep;
+}
+
+function csvCell(v) {
+  const s = v == null ? '' : String(v);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+export function planToCsv(planResult) {
+  const header = ['rank', 'type', 'name', 'lat', 'lon', 'reach', 'cost', 'crew', 'start_day', 'end_day', 'overflow_avoided_ML'];
+  const rows = [header.join(',')];
+  for (const a of (planResult?.actions || [])) {
+    rows.push([
+      a.rank,
+      a.type,
+      a.name,
+      a.lat,
+      a.lon,
+      a.reach,
+      a.cost,
+      a.crew,
+      a.start_day,
+      a.end_day,
+      a.overflow_avoided_ML,
+    ].map(csvCell).join(','));
+  }
+  return rows.join('\n') + '\n';
+}
