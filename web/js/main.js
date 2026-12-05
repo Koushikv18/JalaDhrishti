@@ -75,15 +75,26 @@ addEventListener('keydown', e => { if (state.view === 'journey' && story?.keys &
 
 async function renderSources() {
   const v = await loadJSON('validation.json');
-  const rows = v ? (Array.isArray(v) ? v : Object.entries(v).map(([k, x]) => ({ check: k, ...(typeof x === 'object' ? x : { result: x }) }))) : null;
+  const rows = v ? (Array.isArray(v) ? v : (v.checks || [])) : null;
+  const gv = v?.grievance_validation;
+  const fmtSp = r => (r && r.rho != null ? `ρ = ${r.rho} (N = ${r.n}, p = ${r.p_value})` : `insufficient data (N = ${r?.n ?? 0})`);
   panel.innerHTML = `<h2>Sources &amp; Methodology</h2>
     <p>Every layer carries a provenance badge so measured data is not mistaken for an estimate or visual reference.</p>
     <p>${['Observed', 'Derived', 'Estimated', 'Modelled', 'Reference'].map(b => `<span class="badge ${b}">${b}</span>`).join(' ')}</p>
-    <div class="notice"><b>Transparency note:</b> <code>Terrain hillshade (DEM)</code> (<code>mod-foundation_DEM.tif</code>) is a <b>Reference / visual only</b> RGBA hillshade and cannot be measured from. All river elevation profiles, sub-basin elevation ranges, and terrain slopes are computed from <b>Copernicus GLO-30 (30 m) DEM</b>. The <b>AQUA CASCADE</b> simulator is an uncalibrated rule-based <b>prioritisation index</b>, not a calibrated hydraulic flood model.</div>
+    <div class="notice"><b>Transparency note:</b> <code>Terrain hillshade (DEM)</code> (<code>mod-foundation_DEM.tif</code>) is a <b>Reference / visual only</b> RGBA hillshade and cannot be measured from. All river elevation profiles, sub-basin elevation ranges, and terrain slopes are computed from <b>Copernicus GLO-30 (30 m) DEM</b>. The <b>AQUA CASCADE</b> simulator uses uncalibrated SCS-CN runoff physics (HSG C, AMC II assumptions), not a calibrated hydraulic flood model.</div>
+    <details open><summary>Validation (grievances vs index)</summary><div>
+      ${gv ? `<p class="muted">${esc(gv.method)}</p>
+        <table><thead><tr><th>Metric</th><th>Spearman rank correlation</th></tr></thead><tbody>
+          <tr><td>Raw water/drain complaints</td><td><b>${esc(fmtSp(gv.raw_counts))}</b></td></tr>
+          <tr><td>Normalised per ward area (km²)</td><td><b>${esc(fmtSp(gv.per_ward_area_km2))}</b></td></tr>
+          <tr><td>Normalised per 10k population</td><td><b>${esc(fmtSp(gv.per_10k_population))}</b></td></tr>
+        </tbody></table>
+        <p class="muted" style="margin-top:6px"><b>Limits:</b> ${esc(gv.limits)}</p>` : '<span class="muted">Run <code>build_vrishabhavati.py</code> to compute validation.</span>'}
+    </div></details>
     <details open><summary>Vrishabhavati valley &amp; BBMP field datasets</summary><div>Valley sub-basins, primary &amp; secondary drains, drain-edge typology, 285 field-audit bottleneck/flood-history points (<code>form-1/2/3.csv</code>), existing &amp; lost lakes, wetlands, flood-prone &amp; vulnerable hotspots, and slope zones from <code>Vrishabhavati-main/</code>.</div></details>
-    <details open><summary>Elevation, hydrology &amp; land cover</summary><div><b>Copernicus GLO-30 (30 m) DEM</b> (river profile, reach slopes, sub-basin min/max/mean elevation &amp; slope), HydroBASINS/HydroRIVERS (valley topology &amp; sea route), ESA WorldCover 10 m (sub-basin land-cover shares), and WorldPop (2020 population).</div></details>
+    <details open><summary>Elevation, hydrology &amp; land cover</summary><div><b>Copernicus GLO-30 (30 m) DEM</b> (river profile, reach slopes, sub-basin min/max/mean elevation &amp; slope), HydroBASINS/HydroRIVERS (valley topology &amp; sea route), ESA WorldCover 10 m (SCS Curve Numbers &amp; land-cover shares), and WorldPop (2020 population).</div></details>
     <details open><summary>Rainfall &amp; civic grievances</summary><div>1901–2025 Bengaluru monthly/annual rainfall series (<code>rainfall.csv</code>, city-wide series rather than sub-basin storm gauges) with 1991–2020 LPA; Jan–Jun 2025 BBMP grievances (<code>grievnace.csv</code>).</div></details>
-    <details open><summary>Data coverage &amp; known gaps (not hydraulic validation)</summary><div>${rows ? `<table><tbody>${rows.map(r => `<tr><td>${esc(r.check ?? '')}</td><td>${esc(r.result ?? '')}</td></tr>`).join('')}</tbody></table>` : '<span class="muted">validation.json not built yet.</span>'}</div></details>
+    <details open><summary>Data coverage &amp; known gaps</summary><div>${rows ? `<table><tbody>${rows.map(r => `<tr><td>${esc(r.check ?? '')}</td><td>${esc(r.result ?? '')}</td></tr>`).join('')}</tbody></table>` : '<span class="muted">validation.json not built yet.</span>'}</div></details>
     <details><summary>What is needed for hydraulic calibration</summary><div>Calibrating physical flood depths would require sub-hourly rain-gauge time series, river stage/discharge gauge records, surveyed drain cross-sections, and historical flood-extent observations.</div></details>`;
 }
 
