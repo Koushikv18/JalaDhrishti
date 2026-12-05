@@ -46,7 +46,10 @@ export function addLayer(map, L, data, bounds) {
     map.addLayer({ id: L.id, source: L.id, type: 'fill', ...lay, paint: { 'fill-color': fc, 'fill-opacity': L.opacity } });
     map.addLayer({ id: `${L.id}-edge`, source: L.id, type: 'line', ...lay, paint: { 'line-color': '#fff', 'line-width': 0.8, 'line-opacity': 0.75 } });
   } else if (L.kind === 'line') {
-    map.addLayer({ id: L.id, source: L.id, type: 'line', ...lay, paint: { 'line-color': L.color, 'line-width': L.width } });
+    const lc = L.id === 'typology'
+      ? ['match', ['get', 'code'], 't5', '#d7301f', 't8', '#8b0000', 't1', '#e08a00', 't3', '#b35a00', 't6', '#1d6fa5', 't10', '#3a7d44', 't11', '#66a61e', 't12', '#8c6d46', '#7a6a58']
+      : L.color;
+    map.addLayer({ id: L.id, source: L.id, type: 'line', ...lay, paint: { 'line-color': lc, 'line-width': L.width } });
   } else {
     map.addLayer({ id: L.id, source: L.id, type: 'circle', ...lay, paint: { 'circle-color': L.color, 'circle-radius': L.radius, 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.2 } });
   }

@@ -19,6 +19,13 @@ nav button.active{background:var(--ink);color:var(--bg)}
 .leg-sw{width:14px;height:14px;border-radius:3px;border:1px solid #0003;flex-shrink:0}
 .leg-ln{width:16px;height:4px;border-radius:2px;flex-shrink:0}
 .leg-pt{width:10px;height:10px;border-radius:50%;border:1.5px solid #fff;box-shadow:0 0 0 1px #0003;flex-shrink:0}
+.map-legend{bottom:30px;right:10px;max-width:255px;max-height:46vh;overflow:auto;padding:6px 10px;font-size:12px}
+.leg-head{font:inherit;font-weight:700;background:none;border:0;padding:2px 0;cursor:pointer;color:var(--ink);width:100%;text-align:left}
+.leg-body{display:flex;flex-direction:column;gap:4px;margin-top:4px}
+.leg-group{display:flex;flex-direction:column;gap:3px;border-top:1px solid var(--line);padding-top:4px;margin-top:2px}
+.leg-scale{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted)}
+.leg-scale i{flex:1;height:8px;border-radius:4px}
+@media (max-width:860px){.map-legend{max-width:200px;max-height:34vh;font-size:11px}}
 #layers-btn{position:absolute;top:10px;left:10px;z-index:3}
 .mapctl{position:absolute;bottom:28px;left:10px;display:flex;flex-direction:column;gap:6px;z-index:3}
 .mapsearch{position:absolute;top:10px;right:10px;z-index:3;width:min(300px,50%);padding:8px 12px;border:1px solid var(--line);border-radius:8px;font:inherit;background:var(--card)}

@@ -1,5 +1,6 @@
 import { loadJSON, esc, buildTopology, upstreamLevels, downstreamIds, lineFC, weightedStats, upstreamWatersheds } from './data.js';
 import { LAYERS, THEMES, addLayer, layerIds, setOpacity } from './layers.js';
+import { renderLegend } from './legend.js';
 import { renderStory, stopStory } from './story.js';
 import { renderReview, renderCascade, downloadWardCard, featureCard, destroyCharts, reachCard, watershedCard } from './panels.js';
 
@@ -7,9 +8,18 @@ const BOUNDS = [[77.38, 12.85], [77.61, 13.05]]; // Vrishabhavati valley extent
 const panel = document.getElementById('panel');
 const note = document.getElementById('map-note');
 const loaded = new Map();
-const state = { view: 'journey', chapter: 0, lang: 'en' };
+const state = { view: 'journey', chapter: 0, lang: 'en', legCollapsed: false };
 let story = null;
 let demoTimer = null;
+const legendEl = document.getElementById('map-legend');
+function updateLegend() {
+  const visibleIds = LAYERS.filter(L => loaded.has(L.id) && map.getLayoutProperty(L.id, 'visibility') === 'visible').map(L => L.id);
+  renderLegend(legendEl, { visibleIds, mode: state.view, lang: state.lang, collapsed: state.legCollapsed });
+  legendEl?.querySelector('#leg-toggle')?.addEventListener('click', () => {
+    state.legCollapsed = !state.legCollapsed;
+    updateLegend();
+  });
+}
 
 const I18N = {
   en: {
@@ -43,6 +53,7 @@ const api = {
   setScene(ids, cam) {
     for (const L of LAYERS) if (loaded.has(L.id)) vis(L, ids.includes(L.id));
     syncPanel();
+    updateLegend();
     if (cam) map.easeTo({ ...cam, duration: reduceMotion ? 0 : 1200 });
   },
 };
@@ -99,6 +110,7 @@ function applyLang() {
   document.querySelectorAll('#nav button').forEach(b => { if (dict[b.dataset.view]) b.textContent = dict[b.dataset.view]; });
   document.getElementById('lang-btn').textContent = dict.langBtn;
   buildLayerPanel();
+  updateLegend();
   if (state.view === 'journey') renderStory(panel, api);
 }
 document.getElementById('lang-btn').onclick = () => {
@@ -169,7 +181,7 @@ function buildLayerPanel() {
   box.onchange = e => {
     if (e.target.name === 'base') { map.setLayoutProperty('esri', 'visibility', e.target.value === 'sat' ? 'visible' : 'none'); return; }
     const row = e.target.closest('.lrow'); const L = LAYERS.find(x => x.id === row?.dataset.id);
-    if (L && e.target.type === 'checkbox') vis(L, e.target.checked);
+    if (L && e.target.type === 'checkbox') { vis(L, e.target.checked); updateLegend(); }
   };
   box.oninput = e => { const row = e.target.closest('.lrow'); const L = LAYERS.find(x => x.id === row?.dataset.id); if (L && e.target.type === 'range') setOpacity(map, L, +e.target.value); };
 }
