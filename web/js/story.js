@@ -33,10 +33,10 @@ const CHAPTERS = [
     needs: ['basin'] },
 ];
 
-let timer = null, raf = 0, epoch = 0;
+let raf = 0, epoch = 0;
 const cleanups = [];
 export function stopStory() {
-  epoch++; clearInterval(timer); timer = null; cancelAnimationFrame(raf); raf = 0;
+  epoch++; cancelAnimationFrame(raf); raf = 0;
   cleanups.splice(0).forEach(fn => { try { fn(); } catch { /* map may already be gone */ } });
   destroyCharts();
 }
@@ -90,8 +90,7 @@ function rainChapter(box, d) {
     <p class="muted"><span class="badge Observed">Observed</span> 125-year series (1901–2025) from <code>rainfall.csv</code>.</p>
     <div class="chartbox"><canvas id="c-yr"></canvas></div>
     <p><b id="yr-label"></b></p>
-    <input id="yr" type="range" min="${d.years[0]}" max="${d.years.at(-1)}" value="${d.years.at(-1)}" style="width:100%" aria-label="Year">
-    <button class="btn" id="play">▶ Play 1901–2025</button>`;
+    <input id="yr" type="range" min="${d.years[0]}" max="${d.years.at(-1)}" value="${d.years.at(-1)}" style="width:100%" aria-label="Year">`;
   const canvas = box.querySelector('#c-yr');
   const chart = barChart(canvas, d.years, d.basin_mean_mm, { label: 'mm', highlight: d.years.at(-1) });
   const label = box.querySelector('#yr-label'), slider = box.querySelector('#yr');
@@ -104,12 +103,6 @@ function rainChapter(box, d) {
     chart.update('none');
   };
   slider.oninput = () => show(+slider.value);
-  box.querySelector('#play').onclick = () => {
-    if (timer) { clearInterval(timer); timer = null; return; }
-    if (reduce) return;
-    let y = +slider.value >= d.years.at(-1) ? d.years[0] : +slider.value;
-    timer = setInterval(() => { slider.value = y; show(y); if (++y > d.years.at(-1)) { clearInterval(timer); timer = null; } }, 120);
-  };
   show(d.years.at(-1));
 }
 
