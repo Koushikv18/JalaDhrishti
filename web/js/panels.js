@@ -96,13 +96,15 @@ export function reachCard(p, trace, stats, zonal) {
     <h3>Upstream area statistics</h3>${statsBlock(stats, z?.lc, z)}`;
 }
 
-// ---- AQUA CASCADE: rule-based Prioritisation Simulator ----------------------------------------
-export async function renderCascade(el, map) {
-  const [casc, rivers] = await Promise.all([loadJSON('cascade.json'), loadJSON('rivers.geojson')]);
-  if (!casc?.nodes?.length || !rivers?.features?.length) {
-    el.innerHTML = '<div class="notice">Cascade graph not built yet. Run <code>python pipeline/build_vrishabhavati.py</code>.</div>';
-    return;
-  }
+// ---- AQUA CASCADE: SCS-CN Runoff Physics & Prioritisation Simulator ----------------------------
+export function scsRunoffMm(rainMm, cn) {
+  if (rainMm <= 0 || !cn || cn <= 0) return 0;
+  const s = (25400 / cn) - 254;
+  const ia = 0.2 * s;
+  return rainMm <= ia ? 0 : ((rainMm - ia) ** 2) / (rainMm + 0.8 * s);
+}
+
+export function buildCascadeGraph(casc) {
   const byId = new Map(casc.nodes.map(n => [n.id, n]));
   const kids = new Map(casc.nodes.map(n => [n.id, []]));
   for (const n of casc.nodes) if (n.next && kids.has(n.next)) kids.get(n.next).push(n.id);
@@ -119,18 +121,100 @@ export async function renderCascade(el, map) {
       if (rem === 0) queue.push(nxt);
     }
   }
-  const sorted = [...casc.nodes].sort((a, b) => a.up_km2 - b.up_km2);
+  return { byId, kids, topoOrder };
+}
 
-  el.innerHTML = `<h2>AQUA CASCADE Prioritisation</h2>
-    <p class="muted"><span class="badge Modelled">Prioritisation index</span> Screening index (0–100) combining HydroRIVERS accumulation, Copernicus 30 m slope, upstream propagation, and heuristic weights for field-audit bottlenecks &amp; lost lakes.</p>
+export function simulateCascade(casc, graph, { rainMm, blockId = null, depthM = 1.0, restoredIds = new Set(), clearedIds = new Set(), desiltedIds = new Set() }) {
+  const { byId, kids, topoOrder } = graph;
+  const downHops = new Map();
+  if (blockId && byId.has(blockId)) {
+    let cur = byId.get(blockId).next, hop = 1;
+    while (cur && byId.has(cur) && !downHops.has(cur)) {
+      downHops.set(cur, hop++);
+      cur = byId.get(cur).next;
+    }
+  }
+
+  const routedM3 = new Map();
+  const localM3 = new Map();
+  const runoffMm = new Map();
+  const storedM3 = new Map();
+  const scores = new Map();
+
+  for (const nid of topoOrder) {
+    const n = byId.get(nid);
+    const qMm = scsRunoffMm(rainMm, n.cn);
+    const locM3 = qMm * (n.catch_km2 || 0) * 1000;
+    const upM3 = (kids.get(nid) || []).reduce((acc, k) => acc + (routedM3.get(k) || 0), 0);
+
+    const exRetFrac = Math.min(0.20, 0.02 * (n.existing_lakes || 0));
+    const restoreCapM3 = restoredIds.has(nid) ? (n.lost_lake_ha || 0) * 10000 * depthM : 0;
+    const grossM3 = locM3 + upM3;
+    const retM3 = Math.min(grossM3 * 0.85, grossM3 * exRetFrac + restoreCapM3);
+    const netM3 = Math.max(0, grossM3 - retM3);
+
+    const effBottlenecks = clearedIds.has(nid) ? 0 : (n.bottlenecks || 0);
+    const desiltFactor = desiltedIds.has(nid) ? 0.65 : 1.0;
+
+    // Secondary 0-99 prioritisation index derived from routed SCS-CN runoff volume (primary) + slope & obstructions
+    const q24M3s = netM3 / 86400;
+    const volStress = 26.0 * Math.log1p(q24M3s / 4.0) * desiltFactor;
+    const flatBonus = 5.0 / (1.0 + (n.slope_mpkm ?? 5.0) / 5.0);
+    const bEff = effBottlenecks + 0.2 * Math.max(0, (n.audit_points || 0) - (n.bottlenecks || 0));
+    const localStress = (
+      11.0 * Math.log1p(bEff / 3.0)
+      + 8.0 * Math.log1p(((n.flood_spots || 0) + 0.3 * (n.vulnerable_spots || 0)) / 3.0)
+      + 5.0 * Math.log1p((n.typology_segments || 0) / 40.0)
+    ) * Math.min(1.5, rainMm / 100);
+    const blockSurge = nid === blockId ? 30.0 : downHops.has(nid) ? 18.0 * (0.72 ** (downHops.get(nid) - 1)) : 0.0;
+
+    const raw = volStress + flatBonus + localStress + blockSurge;
+    const score = Math.min(99, Math.round(100.0 * (1.0 - Math.exp(-raw / 55.0))));
+
+    runoffMm.set(nid, qMm);
+    localM3.set(nid, locM3);
+    routedM3.set(nid, netM3);
+    storedM3.set(nid, retM3);
+    scores.set(nid, score);
+  }
+  return { runoffMm, localM3, routedM3, storedM3, scores };
+}
+
+export async function renderCascade(el, map) {
+  const [casc, rivers] = await Promise.all([loadJSON('cascade.json'), loadJSON('rivers.geojson')]);
+  if (!casc?.nodes?.length || !rivers?.features?.length) {
+    el.innerHTML = '<div class="notice">Cascade graph not built yet. Run <code>python pipeline/build_vrishabhavati.py</code>.</div>';
+    return;
+  }
+  const graph = buildCascadeGraph(casc);
+  const sorted = [...casc.nodes].sort((a, b) => a.up_km2 - b.up_km2);
+  const ls = casc.lake_storage;
+  const lostHa = ls?.lost?.area_inside_basin_ha ?? 0;
+  const lostBufHa = ls?.lost?.area_with_buffer_union_ha ?? 0;
+
+  el.innerHTML = `<h2>AQUA CASCADE Simulator</h2>
+    <p class="muted"><span class="badge Derived">SCS-CN Physics</span> Runoff depth &amp; routed volume (L, m³/s 24h eq.) from ESA WorldCover CN (<b>assumption</b>: HSG C, AMC II) + HydroRIVERS accumulation.</p>
+    <div class="notice" style="padding:7px 10px">
+      <b id="c-lake-kpi">Lost lakes could have held about – billion litres.</b>
+      <div class="muted" id="c-lake-sub"></div>
+      <label class="lrow" style="margin-top:4px">Assumed depth (<b>assumption</b>): <b id="c-depth-val">1.0</b> m
+        <input id="c-depth" type="range" min="0.5" max="2.0" step="0.1" value="1.0" aria-label="Assumed lake depth">
+      </label>
+    </div>
     <p><b>Rainfall scenario: <span id="c-rain-val">90</span> mm/day</b></p>
     <input id="c-rain" type="range" min="40" max="200" step="10" value="90" style="width:100%" aria-label="Rainfall intensity">
     <p><b>Simulate channel blockage at:</b></p>
     <select id="c-block" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--line);font:inherit">
       <option value="">None (open channel)</option>
-      ${sorted.map(n => `<option value="${n.id}">${esc(n.name)} (${n.id} · ${fmt(n.up_km2, 1)} km² · ${n.has_audit_data ? `${n.bottlenecks} bottlenecks` : 'no audit data'})</option>`).join('')}
+      ${sorted.map(n => `<option value="${n.id}">${esc(n.name)} (${n.id} · ${fmt(n.up_km2, 1)} km² · CN ${n.cn}${n.cn_assumed ? '*' : ''})</option>`).join('')}
     </select>
-    <div id="c-out"></div>`;
+    <div id="c-out"></div>
+    <details style="margin-top:10px"><summary>SCS Curve Number assumptions (HSG C, AMC II)</summary>
+      <div><p class="muted">Assumptions: Hydrologic Soil Group C (moderately high runoff potential), Antecedent Moisture Condition II (normal). Reaches outside <code>tif1.tif</code> use assumed CN = ${casc.assumptions?.outside_wc_cn ?? 82} (*).</p>
+      <table><thead><tr><th>WorldCover class</th><th>CN</th><th>Hydrologic rationale</th></tr></thead><tbody>
+        ${(casc.cn_table || []).map(r => `<tr><td>${esc(r.class)}</td><td><b>${r.cn}</b></td><td><small class="muted">${esc(r.rationale)}</small></td></tr>`).join('')}
+      </tbody></table></div>
+    </details>`;
 
   const tierInfo = s => (
     s >= 75 ? { label: 'Critical', cls: 'crit', col: '#8b0000' }
@@ -141,52 +225,22 @@ export async function renderCascade(el, map) {
 
   const run = () => {
     const rain = +el.querySelector('#c-rain').value;
+    const depth = +el.querySelector('#c-depth').value;
     const blockId = +el.querySelector('#c-block').value || null;
     el.querySelector('#c-rain-val').textContent = rain;
+    el.querySelector('#c-depth-val').textContent = depth.toFixed(1);
 
-    // Downstream hop distances from blocked reach
-    const downHops = new Map();
-    if (blockId && byId.has(blockId)) {
-      let cur = byId.get(blockId).next, hop = 1;
-      while (cur && byId.has(cur) && !downHops.has(cur)) {
-        downHops.set(cur, hop++);
-        cur = byId.get(cur).next;
-      }
-    }
+    const blIn = (lostHa * 10000 * depth * 1000) / 1e9;
+    const blBuf = (lostBufHa * 10000 * depth * 1000) / 1e9;
+    el.querySelector('#c-lake-kpi').textContent = `Lost lakes could have held about ${blIn.toFixed(2)} billion litres.`;
+    el.querySelector('#c-lake-sub').textContent = `${fmt(lostHa, 1)} ha inside valley × ${depth.toFixed(1)} m (${blBuf.toFixed(2)}B L w/ 1.3 km buffer, deduplicated).`;
 
-    // Non-saturating upstream-to-downstream cascade prioritisation index (0-99)
-    const rainF = rain / 100.0;
-    const accStress = new Map();
-    const scores = new Map();
-    for (const nid of topoOrder) {
-      const n = byId.get(nid);
-      const upIn = (kids.get(nid) || []).reduce((acc, k) => acc + (accStress.get(k) || 0), 0);
-      const hydroArea = 10.0 * Math.log1p((n.up_km2 || 0) / 10.0);
-      const flatBonus = 6.0 / (1.0 + (n.slope_mpkm ?? 5.0) / 5.0);
-      const builtBonus = n.built_up_pct != null ? 4.0 * (n.built_up_pct / 100.0) : 1.5;
-      const hydro = rainF * (hydroArea + flatBonus + builtBonus) + 0.35 * upIn;
-
-      const bEff = (n.bottlenecks || 0) + 0.25 * Math.max(0, (n.audit_points || 0) - (n.bottlenecks || 0));
-      const localP = (
-        12.0 * Math.log1p(bEff / 3.0)
-        + 11.0 * Math.log1p((n.lost_lakes || 0) / 2.0)
-        + 12.0 * Math.log1p(((n.flood_spots || 0) + 0.3 * (n.vulnerable_spots || 0)) / 3.0)
-        + 6.0 * Math.log1p((n.typology_segments || 0) / 40.0)
-      ) * (0.30 + 0.70 * rainF);
-
-      const retention = Math.min(0.25, 0.025 * (n.existing_lakes || 0));
-      const blockSurge = nid === blockId ? 34.0 : downHops.has(nid) ? 22.0 * (0.72 ** (downHops.get(nid) - 1)) : 0.0;
-
-      const raw = hydro + localP + blockSurge;
-      const s = Math.min(99, Math.round(100.0 * (1.0 - Math.exp(-raw / 60.0))));
-      scores.set(nid, s);
-      accStress.set(nid, (0.30 * hydro + 0.40 * localP + 0.50 * blockSurge) * (1.0 - retention));
-    }
+    const sim = simulateCascade(casc, graph, { rainMm: rain, blockId, depthM: depth });
 
     const colored = {
       type: 'FeatureCollection',
       features: rivers.features.map(f => {
-        const s = scores.get(f.properties.id) ?? 0;
+        const s = sim.scores.get(f.properties.id) ?? 0;
         const t = tierInfo(s);
         return { ...f, properties: { ...f.properties, risk_score: s, risk_level: t.label, risk_color: t.col } };
       }),
@@ -195,31 +249,41 @@ export async function renderCascade(el, map) {
       map.getSource('cascade-net').setData(colored);
     }
 
-    const high = casc.nodes.filter(n => scores.get(n.id) >= 50).sort((a, b) => scores.get(b.id) - scores.get(a.id));
-    const crit = casc.nodes.filter(n => scores.get(n.id) >= 75);
+    const totalLocalML = [...sim.localM3.values()].reduce((a, b) => a + b, 0) / 1000;
+    const outletNode = casc.nodes.find(n => n.next === 0) || casc.nodes.reduce((a, b) => (sim.routedM3.get(b.id) > sim.routedM3.get(a.id) ? b : a));
+    const outletML = (sim.routedM3.get(outletNode.id) || 0) / 1000;
+    const outletM3s = (sim.routedM3.get(outletNode.id) || 0) / 86400;
+
+    const high = casc.nodes.filter(n => sim.scores.get(n.id) >= 50).sort((a, b) => sim.scores.get(b.id) - sim.scores.get(a.id));
+    const crit = casc.nodes.filter(n => sim.scores.get(n.id) >= 75);
     const affectedWards = [...new Set(high.flatMap(n => n.wards))];
     const floodAtRisk = high.reduce((a, n) => a + n.flood_spots, 0);
     const noAuditCount = casc.nodes.filter(n => !n.has_audit_data).length;
 
     el.querySelector('#c-out').innerHTML = `
       <div class="kpis">
+        <div class="kpi"><b>${fmt(totalLocalML, 0)} ML</b><span>total storm runoff (${fmt(totalLocalML / 1000, 2)}B L)</span></div>
+        <div class="kpi"><b>${fmt(outletM3s, 1)} m³/s</b><span>outlet 24h eq. (${fmt(outletML, 0)} ML)</span></div>
         <div class="kpi"><b>${crit.length} / ${high.length}</b><span>critical (75+) / high+ (50+) reaches</span></div>
         <div class="kpi"><b>${affectedWards.length}</b><span>wards in priority corridor</span></div>
       </div>
-      <p class="muted"><b>Preventive actions:</b> clear solid-waste &amp; culvert bottlenecks in priority reaches; monitor ${floodAtRisk} nearby flood hotspots; protect remaining lake buffers.</p>
-      ${affectedWards.length ? `<p class="muted"><b>Priority wards:</b> ${affectedWards.slice(0, 10).map(esc).join(', ')}</p>` : ''}
-      <table><thead><tr><th>Reach</th><th>Priority</th><th>Bottlenecks</th><th>Lost lakes</th></tr></thead><tbody>
-        ${[...casc.nodes].sort((a, b) => scores.get(b.id) - scores.get(a.id)).slice(0, 10).map(n => {
-          const s = scores.get(n.id);
+      <p class="muted"><b>Preventive actions:</b> clear solid-waste &amp; culvert bottlenecks in priority reaches; monitor ${floodAtRisk} nearby flood hotspots.</p>
+      ${affectedWards.length ? `<p class="muted"><b>Priority wards:</b> ${affectedWards.slice(0, 8).map(esc).join(', ')}</p>` : ''}
+      <table><thead><tr><th>Reach (CN)</th><th>Routed flow</th><th>Priority</th></tr></thead><tbody>
+        ${[...casc.nodes].sort((a, b) => sim.routedM3.get(b.id) - sim.routedM3.get(a.id)).slice(0, 10).map(n => {
+          const s = sim.scores.get(n.id);
           const t = tierInfo(s);
+          const rML = (sim.routedM3.get(n.id) || 0) / 1000;
+          const rM3s = (sim.routedM3.get(n.id) || 0) / 86400;
           const audTag = n.has_audit_data ? '' : ' <span class="badge NoAudit" title="Outside BBMP drain &amp; field-audit footprint">No audit data</span>';
-          return `<tr><td>${esc(n.name)} <small class="muted">${n.id}</small>${audTag}</td><td class="${t.cls}">${s}/100<span class="tier ${t.cls}">${t.label}</span></td><td>${n.has_audit_data ? n.bottlenecks : '–'}</td><td>${n.has_audit_data ? n.lost_lakes : '–'}</td></tr>`;
+          return `<tr><td>${esc(n.name)} <small class="muted">${n.id} · CN ${n.cn}${n.cn_assumed ? '*' : ''}</small>${audTag}</td><td><b>${fmt(rML, 0)} ML</b><br><small class="muted">${fmt(rM3s, 1)} m³/s · Q=${fmt(sim.runoffMm.get(n.id), 1)} mm</small></td><td class="${t.cls}">${s}/100<span class="tier ${t.cls}">${t.label}</span></td></tr>`;
         }).join('')}
       </tbody></table>
-      <p class="muted" style="margin-top:8px"><b>Index caveat:</b> Weights are uncalibrated heuristics for relative prioritisation, not physical flood-depth predictions. ${noAuditCount} of ${casc.nodes.length} reaches have no BBMP drain/field-audit coverage — their scores reflect hydrological accumulation only, not verified safety.</p>`;
+      <p class="muted" style="margin-top:8px"><b>Caveat:</b> Uncalibrated SCS-CN screening model, not a calibrated hydraulic model. ${noAuditCount} of ${casc.nodes.length} reaches have no BBMP drain/field-audit coverage — their scores reflect hydrological accumulation only, not verified safety.</p>`;
   };
 
   el.querySelector('#c-rain').oninput = run;
+  el.querySelector('#c-depth').oninput = run;
   el.querySelector('#c-block').onchange = run;
   run();
 }

@@ -33,6 +33,41 @@ WORLDCOVER_PALETTE = {
     90: (0, 150, 160, 195),     # Herbaceous wetland
 }
 
+# SCS Curve Number lookup (USDA TR-55, Hydrologic Soil Group C, Antecedent Moisture Condition II — explicit assumptions)
+SCS_CN_TABLE = [
+    {"code": 10, "class": "Tree cover", "cn": 70, "rationale": "Woods/forest, good cover (HSG C)"},
+    {"code": 20, "class": "Shrubland", "cn": 77, "rationale": "Brush/scrub, fair cover (HSG C)"},
+    {"code": 30, "class": "Grassland", "cn": 79, "rationale": "Pasture/grassland, fair cover (HSG C)"},
+    {"code": 40, "class": "Cropland", "cn": 85, "rationale": "Row crops / peri-urban agriculture (HSG C)"},
+    {"code": 50, "class": "Built-up", "cn": 92, "rationale": "Urban / dense residential impervious (HSG C)"},
+    {"code": 60, "class": "Bare / sparse", "cn": 91, "rationale": "Fallow / bare compacted soil (HSG C)"},
+    {"code": 80, "class": "Permanent water", "cn": 98, "rationale": "Open water surface (direct runoff)"},
+    {"code": 90, "class": "Wetland", "cn": 85, "rationale": "Herbaceous wetland / saturated margin (HSG C)"},
+]
+SCS_CN_MAP = {row["code"]: row["cn"] for row in SCS_CN_TABLE}
+DEFAULT_OUTSIDE_WC_CN = 82.0  # Assumed peri-urban mixed HSG C fallback where tif1.tif does not cover
+
+
+def scs_runoff_mm(rain_mm, cn):
+    """Return SCS-CN runoff depth Q (mm) for rainfall P (mm) and Curve Number CN."""
+    if rain_mm <= 0 or cn <= 0:
+        return 0.0
+    s = (25400.0 / cn) - 254.0
+    ia = 0.2 * s
+    if rain_mm <= ia:
+        return 0.0
+    return ((rain_mm - ia) ** 2) / (rain_mm + 0.8 * s)
+
+
+def normalize_ward_name(name):
+    """Normalize BBMP/GBA ward names (strip 'NN - ' prefix, trailing 'ward', punctuation/spaces)."""
+    import re
+    s = str(name or "").strip().lower()
+    s = re.sub(r"^\d+\s*-\s*", "", s)
+    s = re.sub(r"\bward\b", "", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return s
+
 
 def drop_z(geom):
     """Strip Z coordinates from shapely geometry by rebuilding 2D GeoJSON."""
@@ -369,7 +404,7 @@ def build_mod_extra_layers(vrish_geom, vrish_buf):
     cat = g["Category"].fillna("").astype(str)
     sub = g["Sub Category"].fillna("").astype(str)
     is_w = cat.str.contains("Storm|Lake|Water", case=False) | sub.str.contains("drain|stagnation|leakage|lake|SWD|sewage|flood|overflow", case=False)
-    g["wkey"] = g["Ward Name"].fillna("").astype(str).str.strip().str.lower()
+    g["wkey"] = g["Ward Name"].map(normalize_ward_name)
     w_tot = g.groupby("wkey").size().to_dict()
     w_wat = g[is_w].groupby("wkey").size().to_dict()
 
@@ -381,12 +416,14 @@ def build_mod_extra_layers(vrish_geom, vrish_buf):
             continue
         p = f["properties"]
         wn = p.get("ward_name") or p.get("ac") or f"Ward {p.get('ward_id')}"
-        wkey = str(wn).strip().lower()
+        wkey = normalize_ward_name(wn)
+        area_km2 = round(gm.area * 111.32 * 108.5, 3)
         ward_feats.append(feature(gm.simplify(0.00008, preserve_topology=True), {
             "name": wn,
             "ward_id": p.get("ward_id"),
             "corporation": p.get("Corporation"),
             "assembly": p.get("ac"),
+            "area_km2": area_km2,
             "total_complaints": int(w_tot.get(wkey, 0)),
             "water_complaints": int(w_wat.get(wkey, 0)),
             "in_vrishabhavati": vrish_geom.intersects(gm),
@@ -498,7 +535,8 @@ def build_mod_extra_layers(vrish_geom, vrish_buf):
 
 
 def build_cascade_graph():
-    print("3b. Building AQUA CASCADE reach-level network data...")
+    print("3b. Building AQUA CASCADE SCS-CN runoff & lake-storage network data...")
+    basin_geom = unary_union([shape(f["geometry"]) for f in json.loads((OUT / "basin.geojson").read_text(encoding="utf-8"))["features"]])
     rivers = json.loads((OUT / "rivers.geojson").read_text(encoding="utf-8"))["features"]
     bneck = json.loads((OUT / "bottlenecks.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "bottlenecks.geojson").exists() else []
     flood = json.loads((OUT / "flood_prone.geojson").read_text(encoding="utf-8"))["features"]
@@ -509,6 +547,30 @@ def build_cascade_graph():
     sdrains = json.loads((OUT / "secondary_drains.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "secondary_drains.geojson").exists() else []
     wards = json.loads((OUT / "wards.geojson").read_text(encoding="utf-8"))["features"] if (OUT / "wards.geojson").exists() else []
     typ = json.loads((OUT / "typology.geojson").read_text(encoding="utf-8"))["features"]
+
+    # Verified deduplicated lake areas (inside Vrishabhavati boundary vs 1.3 km buffered layer)
+    def lake_area_stats(feats):
+        geoms_all = [shape(f["geometry"]) for f in feats]
+        geoms_in = [shape(f["geometry"]).intersection(basin_geom) for f in feats if shape(f["geometry"]).intersects(basin_geom)]
+        raw_sum = sum(f["properties"].get("area_ha", 0) for f in feats)
+        union_all = unary_union(geoms_all).area * 111.32 * 108.5 * 100 if geoms_all else 0.0
+        union_in = unary_union(geoms_in).area * 111.32 * 108.5 * 100 if geoms_in else 0.0
+        count_in = sum(1 for f in feats if f["properties"].get("in_vrishabhavati"))
+        return {
+            "count_inside_basin": count_in,
+            "area_inside_basin_ha": round(union_in, 2),
+            "count_with_buffer": len(feats),
+            "area_with_buffer_union_ha": round(union_all, 2),
+            "area_with_buffer_raw_sum_ha": round(raw_sum, 2),
+        }
+
+    lake_storage = {
+        "lost": lake_area_stats(lost),
+        "existing": lake_area_stats(ex_lakes),
+        "default_depth_m": 1.0,
+        "depth_range_m": [0.5, 2.0],
+        "note": "Union area removes minor polygon overlaps; inside-basin area clips strictly to Vrishabhavati boundary.",
+    }
 
     dem_path = ensure_copernicus_dem()
     wc_path = SOURCE_DIR / "tif1.tif"
@@ -531,33 +593,55 @@ def build_cascade_graph():
             nb_all = sum(1 for f in bneck if buf.intersects(shape(f["geometry"])))
             nf = sum(1 for f in flood if buf.intersects(shape(f["geometry"])))
             nv = sum(1 for f in vuln if buf.intersects(shape(f["geometry"])))
-            nl = sum(1 for f in lost if buf.intersects(shape(f["geometry"])))
-            ne = sum(1 for f in ex_lakes if buf.intersects(shape(f["geometry"])))
+            lost_near = [f for f in lost if buf.intersects(shape(f["geometry"]))]
+            ex_near = [f for f in ex_lakes if buf.intersects(shape(f["geometry"]))]
+            nl = len(lost_near)
+            ne = len(ex_near)
+            lost_ha = round(sum(f["properties"].get("area_ha", 0) for f in lost_near), 2)
+            ex_ha = round(sum(f["properties"].get("area_ha", 0) for f in ex_near), 2)
             nd = sum(1 for f in pdrains + sdrains if buf.intersects(shape(f["geometry"])))
             nt = sum(1 for f in typ if buf.intersects(shape(f["geometry"])))
             w_names = [f["properties"]["name"] for f in wards if buf.intersects(shape(f["geometry"]))]
 
             built_pct = None
+            cn = DEFAULT_OUTSIDE_WC_CN
+            cn_assumed = True
+            wc_cov_pct = 0.0
             bx0, by0, bx1, by1 = buf.bounds
-            if bx0 >= wc_bounds.left and bx1 <= wc_bounds.right and by0 >= wc_bounds.bottom and by1 <= wc_bounds.top:
+            if bx1 > wc_bounds.left and bx0 < wc_bounds.right and by1 > wc_bounds.bottom and by0 < wc_bounds.top:
                 try:
                     out_img, _ = rio_mask(wc, [mapping(buf)], crop=True)
                     vals = out_img[0]
                     valid = vals[vals > 0]
-                    if valid.size:
+                    if valid.size >= 100:
+                        wc_cov_pct = round(100.0 * float(valid.size) / float(vals.size), 1)
                         built_pct = round(100.0 * float((valid == 50).sum()) / float(valid.size), 1)
+                        cn_vals = np.array([SCS_CN_MAP.get(int(v), DEFAULT_OUTSIDE_WC_CN) for v in valid], dtype=np.float64)
+                        cn = round(float(cn_vals.mean()), 1)
+                        cn_assumed = False
                 except Exception:
                     pass
+
+            # Reference 90 mm storm local runoff
+            q90_mm = scs_runoff_mm(90.0, cn)
+            local_90_m3 = q90_mm * float(p["catch_km2"]) * 1000.0
 
             nodes.append({
                 "id": p["id"],
                 "next": p["next"],
                 "name": p["name"],
                 "ord": p["ord"],
+                "len_km": p["len_km"],
                 "up_km2": p["up_km2"],
                 "catch_km2": p["catch_km2"],
                 "slope_mpkm": slope_mpkm,
                 "built_up_pct": built_pct,
+                "wc_coverage_pct": wc_cov_pct,
+                "cn": cn,
+                "cn_assumed": cn_assumed,
+                "ref_90mm_runoff_mm": round(q90_mm, 1),
+                "ref_90mm_local_m3": round(local_90_m3),
+                "ref_90mm_local_litres": round(local_90_m3 * 1000.0),
                 "bottlenecks": nb_hi,
                 "audit_points": nb_all,
                 "drains": nd,
@@ -565,11 +649,51 @@ def build_cascade_graph():
                 "flood_spots": nf,
                 "vulnerable_spots": nv,
                 "lost_lakes": nl,
+                "lost_lake_ha": lost_ha,
+                "lost_lake_top": sorted(
+                    [{"name": f["properties"]["name"], "area_ha": f["properties"].get("area_ha", 0)} for f in lost_near],
+                    key=lambda x: -x["area_ha"],
+                )[:3],
                 "existing_lakes": ne,
+                "existing_lake_ha": ex_ha,
                 "typology_segments": nt,
                 "wards": sorted(set(w_names))[:8],
             })
-    write_json(OUT / "cascade.json", {"nodes": nodes})
+
+    # Compute routed reference 90 mm runoff volumes along DAG
+    by_id = {n["id"]: n for n in nodes}
+    kids = {n["id"]: [] for n in nodes}
+    for n in nodes:
+        if n["next"] in kids:
+            kids[n["next"]].append(n["id"])
+    indeg = {nid: len(kids[nid]) for nid in by_id}
+    q = [nid for nid, d in indeg.items() if d == 0]
+    routed_m3 = {}
+    for u in q:
+        routed_m3[u] = by_id[u]["ref_90mm_local_m3"] + sum(routed_m3.get(k, 0.0) for k in kids[u])
+        nxt = by_id[u]["next"]
+        if nxt in indeg:
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                q.append(nxt)
+    for n in nodes:
+        rm3 = routed_m3.get(n["id"], n["ref_90mm_local_m3"])
+        n["ref_90mm_routed_m3"] = round(rm3)
+        n["ref_90mm_routed_litres"] = round(rm3 * 1000.0)
+        n["ref_90mm_routed_m3s_24h"] = round(rm3 / 86400.0, 2)
+
+    write_json(OUT / "cascade.json", {
+        "assumptions": {
+            "hsg": "C (moderately high runoff potential — urban/clayey soils, assumption)",
+            "amc": "II (normal antecedent moisture condition, assumption)",
+            "outside_wc_cn": DEFAULT_OUTSIDE_WC_CN,
+            "flow_conversion": "24h mean flow equivalent (m3/s) = routed volume (m3) / 86,400 s",
+            "caveat": "Uncalibrated SCS-CN screening model, not a calibrated hydraulic flood-depth model",
+        },
+        "cn_table": SCS_CN_TABLE,
+        "lake_storage": lake_storage,
+        "nodes": nodes,
+    })
 
 
 def ensure_copernicus_dem():

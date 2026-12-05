@@ -104,21 +104,44 @@ function rainChapter(box, d) {
 }
 
 async function drainsChapter(box) {
-  const [pd, sd, ex, lost] = await Promise.all([
-    loadJSON('primary_drains.geojson'), loadJSON('secondary_drains.geojson'),
-    loadJSON('lakes_existing.geojson'), loadJSON('lakes_lost.geojson'),
+  const [pd, sd, casc] = await Promise.all([
+    loadJSON('primary_drains.geojson'), loadJSON('secondary_drains.geojson'), loadJSON('cascade.json'),
   ]);
   const pdKm = (pd?.features ?? []).reduce((a, f) => a + (f.properties.length_m || 0) / 1000, 0);
   const sdKm = (sd?.features ?? []).reduce((a, f) => a + (f.properties.length_m || 0) / 1000, 0);
-  const exHa = (ex?.features ?? []).reduce((a, f) => a + (f.properties.area_ha || 0), 0);
-  const lostHa = (lost?.features ?? []).reduce((a, f) => a + (f.properties.area_ha || 0), 0);
-  box.innerHTML = `<div class="kpis">
+  const ls = casc?.lake_storage;
+  const lostHa = ls?.lost?.area_inside_basin_ha ?? 0;
+  const lostBufHa = ls?.lost?.area_with_buffer_union_ha ?? 0;
+  const exHa = ls?.existing?.area_inside_basin_ha ?? 0;
+  const exBufHa = ls?.existing?.area_with_buffer_union_ha ?? 0;
+  const lostCnt = ls?.lost?.count_inside_basin ?? 0;
+  const exCnt = ls?.existing?.count_inside_basin ?? 0;
+
+  box.innerHTML = `<div class="notice">
+      <b id="st-lost-headline">Lost lakes could have held about – billion litres.</b>
+      <div class="muted" id="st-lost-sub"></div>
+      <label class="lrow" style="margin-top:6px">Assumed lake depth (<b>assumption</b>): <b id="st-depth-val">1.0</b> m
+        <input id="st-depth" type="range" min="0.5" max="2.0" step="0.1" value="1.0" aria-label="Assumed lake depth in metres">
+      </label>
+    </div>
+    <div class="kpis">
       <div class="kpi"><b>${fmt(pd?.features?.length)}</b><span>primary drains (${fmt(pdKm, 1)} km)</span></div>
       <div class="kpi"><b>${fmt(sd?.features?.length)}</b><span>secondary drains (${fmt(sdKm, 1)} km)</span></div>
-      <div class="kpi"><b>${fmt(ex?.features?.length)}</b><span>existing lakes (${fmt(exHa, 0)} ha)</span></div>
-      <div class="kpi"><b>${fmt(lost?.features?.length)}</b><span>lost lakes (${fmt(lostHa, 0)} ha)</span></div>
+      <div class="kpi"><b>${fmt(exCnt)}</b><span>existing lakes inside valley (${fmt(exHa, 1)} ha; ${fmt(exBufHa, 1)} ha w/ buffer)</span></div>
+      <div class="kpi"><b>${fmt(lostCnt)}</b><span>lost lakes inside valley (${fmt(lostHa, 1)} ha; ${fmt(lostBufHa, 1)} ha w/ buffer)</span></div>
     </div>
     <p class="muted">Switch to <b>Explorer</b> and click any drain or lake for its drain ID, sub-valley (<code>VV_1</code> / <code>VV_2</code>), ward, and length.</p>`;
+
+  const updateDepth = () => {
+    const d = +box.querySelector('#st-depth').value;
+    box.querySelector('#st-depth-val').textContent = d.toFixed(1);
+    const blIn = (lostHa * 10000 * d * 1000) / 1e9; // 1 ha = 10,000 m2; 1 m3 = 1,000 L
+    const blBuf = (lostBufHa * 10000 * d * 1000) / 1e9;
+    box.querySelector('#st-lost-headline').textContent = `Lost lakes could have held about ${blIn.toFixed(2)} billion litres.`;
+    box.querySelector('#st-lost-sub').textContent = `${fmt(lostHa, 1)} ha strictly inside Vrishabhavati boundary × ${d.toFixed(1)} m depth (assumption) = ${blIn.toFixed(2)}B L (${blBuf.toFixed(2)}B L across ${fmt(lostBufHa, 1)} ha including 1.3 km buffer, deduplicated).`;
+  };
+  box.querySelector('#st-depth').oninput = updateDepth;
+  updateDepth();
 }
 
 // ---- Chapter 4: droplet journey along the Vrishabhavati ---------------------------------------
