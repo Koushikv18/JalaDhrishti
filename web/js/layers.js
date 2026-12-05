@@ -25,7 +25,7 @@ export const LAYERS = [
   { id: 'flood_prone', name: 'Flood-prone hotspots', theme: THEMES[3], prov: 'Observed', file: 'flood_prone.geojson', on: true, ...dot('#d7301f', 6) },
   { id: 'vulnerable', name: 'Vulnerable flood spots', theme: THEMES[3], prov: 'Observed', file: 'vulnerable.geojson', on: true, ...dot('#e08a00', 4.5) },
 
-  { id: 'subbasins', name: 'Bengaluru valley sub-basins', theme: THEMES[4], prov: 'Derived', file: 'subbasins.geojson', ...fill('#2b6f9e', 0.08) },
+  { id: 'subbasins', name: 'Bengaluru valley sub-basins', theme: THEMES[4], prov: 'Derived', file: 'subbasins.geojson', ...fill('#2b6f9e', 0.24) },
   { id: 'gba_boundary', name: 'GBA city boundary', theme: THEMES[4], prov: 'Reference', file: 'gba_boundary.geojson', ...line('#7a6a58', 1.3) },
   { id: 'slopes', name: 'Slope zones', theme: THEMES[4], prov: 'Derived', file: 'slopes.geojson', ...fill('#8a5a00', 0.16) },
 ];
@@ -42,8 +42,9 @@ export function addLayer(map, L, data, bounds) {
   }
   map.addSource(L.id, { type: 'geojson', data });
   if (L.kind === 'fill') {
-    map.addLayer({ id: L.id, source: L.id, type: 'fill', ...lay, paint: { 'fill-color': L.color, 'fill-opacity': L.opacity } });
-    map.addLayer({ id: `${L.id}-edge`, source: L.id, type: 'line', ...lay, paint: { 'line-color': '#fff', 'line-width': 0.5, 'line-opacity': 0.65 } });
+    const fc = L.id === 'subbasins' ? ['coalesce', ['get', 'fill_color'], L.color] : L.color;
+    map.addLayer({ id: L.id, source: L.id, type: 'fill', ...lay, paint: { 'fill-color': fc, 'fill-opacity': L.opacity } });
+    map.addLayer({ id: `${L.id}-edge`, source: L.id, type: 'line', ...lay, paint: { 'line-color': '#fff', 'line-width': 0.8, 'line-opacity': 0.75 } });
   } else if (L.kind === 'line') {
     map.addLayer({ id: L.id, source: L.id, type: 'line', ...lay, paint: { 'line-color': L.color, 'line-width': L.width } });
   } else {

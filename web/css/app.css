@@ -11,7 +11,14 @@ nav button.active{background:var(--ink);color:var(--bg)}
 .mapcard{position:relative;border-radius:var(--r);overflow:hidden;border:1px solid var(--line);min-height:320px}
 #map{position:absolute;inset:0}
 .sidepanel{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;overflow:auto}
-.mapbtn,.mapctl button{font:inherit;font-weight:600;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer;box-shadow:0 1px 4px #0002}
+.mapbtn,.mapctl button,.north-arrow{font:inherit;font-weight:600;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer;box-shadow:0 1px 4px #0002}
+.north-arrow{cursor:default;text-align:center;font-weight:700;color:var(--ink);padding:5px 8px;font-size:12px}
+.legend-box{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:8px 0;font-size:12px}
+.legend-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;margin-top:4px}
+.leg-item{display:flex;align-items:center;gap:6px}
+.leg-sw{width:14px;height:14px;border-radius:3px;border:1px solid #0003;flex-shrink:0}
+.leg-ln{width:16px;height:4px;border-radius:2px;flex-shrink:0}
+.leg-pt{width:10px;height:10px;border-radius:50%;border:1.5px solid #fff;box-shadow:0 0 0 1px #0003;flex-shrink:0}
 #layers-btn{position:absolute;top:10px;left:10px;z-index:3}
 .mapctl{position:absolute;bottom:28px;left:10px;display:flex;flex-direction:column;gap:6px;z-index:3}
 .mapsearch{position:absolute;top:10px;right:10px;z-index:3;width:min(300px,50%);padding:8px 12px;border:1px solid var(--line);border-radius:8px;font:inherit;background:var(--card)}

@@ -16,8 +16,8 @@ export const CHAPTER_TITLES_KN = [
 const CHAPTERS = [
   { title: '1 · Rain falls (1901–2025)', layers: ['basin', 'lakes_existing', 'lakes_lost'], camera: { pitch: 0, bearing: 0 },
     text: 'Monsoon and pre-monsoon storms across Bengaluru feed the Vrishabhavati valley. Over 125 years (1901–2025), rainfall averages 1,077 mm/yr (1991–2020 LPA), with intense spikes that overwhelm urban drains.' },
-  { title: '2 · Terrain & valley divides', layers: ['subbasins', 'watersheds', 'rivers', 'slopes', 'basin'], camera: { pitch: 50, bearing: 15 },
-    text: 'A ridge running north–south through Bengaluru divides the city into valleys: Hebbal and Koramangala–Challaghatta flow east toward the Ponnaiyar, while Vrishabhavati drains southwest toward the Arkavathi and Cauvery.',
+  { title: '2 · Terrain & valley divides', layers: ['subbasins', 'watersheds', 'rivers', 'slopes', 'basin'], camera: { pitch: 40, bearing: 0 },
+    text: 'A NNE–SSW ridge (~930–965 m ASL along 77.53°–77.59°E) divides eastern Bengaluru valleys (Hebbal & Koramangala–Challaghatta, draining east toward the Ponnaiyar) from Vrishabhavati (draining southwest toward the Arkavathi and Cauvery), with a northern spur separating Arkavathi.',
     needs: ['subbasins', 'rivers'] },
   { title: '3 · Lakes & storm drains', layers: ['primary_drains', 'secondary_drains', 'lakes_existing', 'lakes_lost', 'wetlands', 'basin'], camera: { pitch: 25, bearing: 0 },
     text: 'Historically, cascading lakes and tanks slowed stormwater across the valley. Today, 80 primary drains (Raja Kaluves) and 176 secondary drains carry runoff past remaining lakes and 54 lost/encroached lake beds.',
@@ -69,6 +69,7 @@ export async function renderStory(el, api) {
     el.querySelector('#next').onclick = () => go(i + 1);
     api.setScene(c.layers, c.camera);
     if (i === 0) rainChapter(el.querySelector('#ch-body'), rain);
+    if (i === 1) dividesChapter(el.querySelector('#ch-body'), api);
     if (i === 2) drainsChapter(el.querySelector('#ch-body'), api);
     if (i === 3) journeyChapter(el.querySelector('#ch-body'), api, S);
     if (i === 4) floodChapter(el.querySelector('#ch-body'), api);
@@ -104,6 +105,52 @@ function rainChapter(box, d) {
   };
   slider.oninput = () => show(+slider.value);
   show(d.years.at(-1));
+}
+
+async function dividesChapter(box, api) {
+  const [subs, divides] = await Promise.all([loadJSON('subbasins.geojson'), loadJSON('valley_divides.geojson')]);
+  const map = api.map;
+  if (divides?.features?.length) {
+    addTemp(map, 'valley-divides-src', divides, [
+      { id: 'valley-divides-line', type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': ['case', ['==', ['get', 'vrish_divide'], true], '#8b0000', '#4a2c11'], 'line-width': ['case', ['==', ['get', 'vrish_divide'], true], 4, 2.5], 'line-dasharray': [2, 1] } },
+    ]);
+  }
+  if (subs?.features?.length && map.getStyle()?.glyphs) {
+    const labelPts = {
+      type: 'FeatureCollection',
+      features: [
+        ...subs.features.map(f => ({
+          type: 'Feature',
+          properties: { label: f.properties.name.replace(' Valley', '') },
+          geometry: { type: 'Point', coordinates: [f.properties.label_lon, f.properties.label_lat] },
+        })),
+        { type: 'Feature', properties: { label: 'N · North Bengaluru (Arkavathi / Hebbal ridge)' }, geometry: { type: 'Point', coordinates: [77.54, 13.10] } },
+        { type: 'Feature', properties: { label: 'S · South outlet (Vrishabhavati → Cauvery)' }, geometry: { type: 'Point', coordinates: [77.47, 12.82] } },
+      ],
+    };
+    addTemp(map, 'subbasin-labels-src', labelPts, [
+      { id: 'subbasin-labels', type: 'symbol',
+        layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 11, 'text-max-width': 12 },
+        paint: { 'text-color': '#3b2a1a', 'text-halo-color': '#fffaf0', 'text-halo-width': 1.6 } },
+    ]);
+  }
+  const valleys = [
+    ['Vrishabhavati Valley', '#c47f17'],
+    ['Hebbal Nagawara Valley', '#2b6f9e'],
+    ['Koramangala Challaghatta', '#3a7d44'],
+    ['Arkavathi Valley', '#7a4fa0'],
+    ['Suvarnamukhi Valley', '#b3402f'],
+  ];
+  box.innerHTML = `<div class="legend-box">
+    <b>Valley divides &amp; sub-basins</b>
+    <div class="legend-grid">
+      ${valleys.map(([n, c]) => `<div class="leg-item"><span class="leg-sw" style="background:${c}"></span><span>${esc(n)}</span></div>`).join('')}
+      <div class="leg-item"><span class="leg-ln" style="background:#8b0000"></span><span>Vrishabhavati divide ridge</span></div>
+      <div class="leg-item"><span class="leg-ln" style="background:#1d4f91"></span><span>Vrishabhavati rivers</span></div>
+    </div>
+  </div>
+  <p class="muted">North arrow (<code>N ↑</code>) is shown at bottom-left. Shared boundaries mark the NNE–SSW watershed divide (~930–965 m ASL) verified against Copernicus 30 m DEM.</p>`;
 }
 
 async function drainsChapter(box) {

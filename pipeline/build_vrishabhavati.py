@@ -178,27 +178,59 @@ def build_boundaries_and_drains():
         })],
     )
 
+    VALLEY_COLORS = {
+        "Vrishabhavati Valley": "#c47f17",
+        "Hebbal Nagawara Valley": "#2b6f9e",
+        "Koramangala Challaghatta Valley": "#3a7d44",
+        "Arkavathi Valley": "#7a4fa0",
+        "Suvarnamukhi Valley": "#b3402f",
+    }
+
     sub_features = []
     ws_features = []
+    valley_geoms = {}
     for f in valleys["features"]:
         p = f["properties"]
+        gm = shape(f["geometry"])
+        pt_in = gm.centroid
+        if not gm.contains(pt_in):
+            pt_in = gm.representative_point()
         is_v = p.get("valley") == "Vrishabhavati Valley"
+        vname = p.get("valley") or "Other"
+        valley_geoms.setdefault(vname, []).append(gm)
         props = {
             "id": p["HYBAS_ID"],
             "next": p["NEXT_DOWN"],
-            "valley": p.get("valley"),
-            "name": f"{p.get('valley')} ({'Upper' if p['HYBAS_ID'] == 4121591230 else 'Lower' if p['HYBAS_ID'] == 4121591400 else p['HYBAS_ID']})",
+            "valley": vname,
+            "name": f"{vname} ({'Upper' if p['HYBAS_ID'] == 4121591230 else 'Lower' if p['HYBAS_ID'] == 4121591400 else p['HYBAS_ID']})",
             "area_km2": p["SUB_AREA"],
             "up_area_km2": p["UP_AREA"],
             "pfaf": p["PFAF_ID"],
             "is_vrishabhavati": is_v,
+            "fill_color": VALLEY_COLORS.get(vname, "#7a6a58"),
+            "label_lon": round(pt_in.x, 5),
+            "label_lat": round(pt_in.y, 5),
         }
-        sub_features.append(feature(shape(f["geometry"]), props))
+        sub_features.append(feature(gm, props))
         if is_v:
-            ws_features.append(feature(shape(f["geometry"]), props))
+            ws_features.append(feature(gm, props))
 
     write_geojson(OUT / "subbasins.geojson", sub_features)
     write_geojson(OUT / "watersheds.geojson", ws_features)
+
+    # Shared boundaries (topographic valley divides) between distinct valleys
+    divide_feats = []
+    v_unions = {k: unary_union(gs) for k, gs in valley_geoms.items()}
+    v_keys = sorted(v_unions)
+    for i, k1 in enumerate(v_keys):
+        for k2 in v_keys[i + 1:]:
+            inter = v_unions[k1].boundary.intersection(v_unions[k2].boundary)
+            if not inter.is_empty and inter.length > 0.002:
+                divide_feats.append(feature(drop_z(inter), {
+                    "name": f"{k1} / {k2} divide",
+                    "vrish_divide": ("Vrishabhavati Valley" in (k1, k2)),
+                }))
+    write_geojson(OUT / "valley_divides.geojson", divide_feats)
 
     gba = json.loads((SOURCE_DIR / "mod-foundation_gba_boundary.geojson").read_text(encoding="utf-8"))
     gba_feats = [feature(drop_z(shape(f["geometry"])), {"name": "Greater Bengaluru Authority (GBA) boundary"}) for f in gba["features"]]
