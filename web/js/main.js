@@ -3,6 +3,7 @@ import { LAYERS, THEMES, addLayer, layerIds, setOpacity } from './layers.js';
 import { renderLegend } from './legend.js';
 import { renderStory, stopStory } from './story.js';
 import { renderStart, renderReview, renderCascade, renderReport, downloadWardCard, featureCard, destroyCharts, reachCard, watershedCard, resolveWardFeature } from './panels.js';
+import { fetchHealth } from './advisor.js';
 
 const BOUNDS = [[77.38, 12.85], [77.61, 13.05]]; // Vrishabhavati valley extent
 const FIRST_TIP_KEY = 'jala_first_tip_seen_v1';
@@ -174,8 +175,27 @@ const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const EMPTY = { type: 'FeatureCollection', features: [] };
 let traceTimer = null, includeUp = false;
 
-const DEBUG_MODE = location.hash.includes('debug');
+const QUERY_DEBUG = new URLSearchParams(location.search).has('debug');
+const DEBUG_MODE = QUERY_DEBUG || location.hash.includes('debug');
 if (DEBUG_MODE) window.jala = { map, state };
+
+async function initDevHealthBanner() {
+  if (!QUERY_DEBUG) return;
+  let bar = document.getElementById('dev-health-status');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'dev-health-status';
+    bar.className = 'dev-health';
+    bar.textContent = 'Dev AI status: checking /health…';
+    document.querySelector('main.layout')?.before(bar);
+  }
+  const h = await fetchHealth();
+  if (h?.ok && h.providers) {
+    bar.textContent = `Dev AI status · Gemini configured: ${h.providers.gemini ? 'yes' : 'no'} · OpenAI configured: ${h.providers.openai ? 'yes' : 'no'}`;
+  } else {
+    bar.textContent = 'Dev AI status · Proxy unreachable (offline template mode active)';
+  }
+}
 
 const vis = (L, on) => layerIds(L).forEach(id => map.getLayer(id) && map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'));
 
@@ -361,6 +381,7 @@ map.on('load', async () => {
   wireInteractions();
   buildLayerPanel();
   initFirstTip();
+  initDevHealthBanner();
 
   const initialWard = parseWardHash();
   if (initialWard) state.lastStartSel = initialWard;

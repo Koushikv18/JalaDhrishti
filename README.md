@@ -115,20 +115,22 @@ Requires `playwright` (with Chromium installed) and Node.js (`web/js/model.js`, 
 
 ---
 
-## AI advisor
+## AI advisor & resident chat
 
-JalaDrishti includes a grounded Google Gemini AI explainer (`netlify/functions/advise.js`, prompts in `netlify/functions/prompts.js`) for both **Authority mode** (`AI advice` button inside **What if it rains?**) and **Citizen mode** (**Report an issue** view).
+JalaDrishti includes a grounded AI explainer (`netlify/functions/advise.js`, prompts in `netlify/functions/prompts.js`, health check in `netlify/functions/health.js`) for three modes: **Resident Chat** (`Ask the AI helper` inside the Start-here Result card), **Authority mode** (`AI advice` button inside **What if it rains?**), and **Citizen mode** (**Report an issue** view).
 
-- **How it works:** Deterministic rules in `web/js/advisor.js` precompute `work_type` (`maintenance`, `capacity_restoration`, `encroachment_removal`, `lake_rejuvenation`, `connectivity_repair`, `monitoring`), pack a `< 6 KB` context payload from the on-screen simulation / nearest map layers / `web/data/escalation_directory.json`, and call the server proxy. The proxy sends `x-goog-api-key` to the Gemini `generateContent` REST API with structured JSON `responseSchema`, `temperature: 0.2`, 20 KB body cap, 20 req/10 min per-IP rate limit, and 15 s timeout. When offline or unreachable, `web/js/advisor_fallback.js` renders `"Template advice (AI unavailable)"` using only local model values.
-- **Set the key and model:** Copy `.env.example` to `.env` (never committed; `.env` is in `.gitignore`) and fill in your values:
-  - `GEMINI_API_KEY=<your key from Google AI Studio>`
-  - `GEMINI_MODEL=<a current Gemini Flash model from Google's docs>`
-- **Run locally (PowerShell):**
-  1. Terminal 1 — AI proxy on `http://localhost:8788`: `node proxy/server.js`
-  2. Terminal 2 — static web server: `cd web; ..\.venv\Scripts\python.exe -m http.server 8000`
-  3. Open `http://localhost:8000`.
-- **Deploy on Netlify:** Set `GEMINI_API_KEY` and `GEMINI_MODEL` under **Site configuration -> Environment variables**. Netlify serves `web/` statically and routes `/.netlify/functions/advise` to `netlify/functions/advise.js`.
-- **Limits:** The AI only explains the model numbers and survey data passed in (`"not in our data"` when absent) — it does **not** predict live flood depths, and every contact/channel in `web/data/escalation_directory.json` starts as `"UNVERIFIED - fill in"` (`last_verified: null`) until verified locally.
+- **Provider chain:** Uses **Google Gemini** (`GEMINI_API_KEY`, defaulting to `gemini-2.5-flash` if `GEMINI_MODEL` is empty) → falls back automatically to **OpenAI** (`OPENAI_API_KEY`, defaulting to `gpt-4o-mini` if `OPENAI_MODEL` is empty) on missing key, timeout, rate limit, or error → falls back cleanly to deterministic **offline templates** (`netlify/functions/offline_fallback.js` / `web/js/advisor_fallback.js`) with `"Template advice (AI unavailable)"` if neither provider is available.
+- **Safety & privacy bounds:** Start-here chat sends only visible ward card context (ward name, tier, reasons shown, and `web/data/escalation_directory.json` — never GPS coordinates or personal data), trims chat history to at most 6 messages, enforces a 20 KB payload cap and 20 req/10 min per-IP rate limit, and directs active emergencies to `112`.
+- **Set keys (optional):** Copy `.env.example` to `.env` (gitignored, never committed) and set:
+  - `GEMINI_API_KEY=` (optional `GEMINI_MODEL=gemini-2.5-flash`)
+  - `OPENAI_API_KEY=` (optional `OPENAI_MODEL=gpt-4o-mini`)
+  - `PORT=8788`
+- **One-command local run (site + AI proxy):**
+  1. `node proxy/server.js` (loads `.env` and serves `web/`, `/health`, and `/api/advise` at `http://localhost:8788`).
+  2. Open `http://localhost:8788` (add `?debug` to see a subtle AI provider configuration status bar).
+  - Or run statically without Node (`cd web && python -m http.server 8000`); the client detects static hosting cleanly and serves offline templates without repeated console 404 noise.
+- **Deploy on Netlify:** Uses `netlify.toml` (`publish = "web"`, `functions = "netlify/functions"`, redirecting `/api/*` and `/health`). Set `GEMINI_API_KEY` (and optionally `OPENAI_API_KEY`, `GEMINI_MODEL`, `OPENAI_MODEL`) under **Site configuration -> Environment variables**.
+- **Limits:** AI answers explain only supplied model/ward facts (`"not in our data"` when absent) and every channel in `web/data/escalation_directory.json` stays `"UNVERIFIED - fill in"` (`last_verified: null`) until verified locally.
 
 ---
 
@@ -138,7 +140,7 @@ Inside the **AQUA CASCADE** Simulator (`web/js/plan.js` backed by `web/js/model.
 
 - **Inputs:** Rainfall depth (slider or live forecast), total budget (`Rs lakh`), monsoon deadline (`days`), working days per week, weather/access loss (`%`), crew counts per type (`desilting_crew`, `civil_crew`, `enforcement_team`, `lake_contractor`), optional priority weights for vulnerable/flood-prone layers, sub-basin balance toggle, and pin/exclude overrides across 333 candidates (`41` in-valley lost lakes from `lakes_lost.geojson`, `285` points from `bottlenecks.geojson`, `7` encroached reaches from `typology.geojson` in `web/data/interventions.json`).
 - **Optimisation algorithm:** Applies pinned items first, then greedily adds the highest overflow-avoided-per-lakh intervention (or prerequisite bundle, e.g. encroachment removal before dependent structural work) that fits remaining budget, crew availability, lead times, and the deadline, re-running `runWaterBalance()` down the reach DAG at every step. Compares the result against two baselines (`"most bottlenecks first"` and average of `200` seeded random feasible plans, seed `42`), sweeps budget from `0` to `2×`, flags downstream overflow increases, names the binding constraint in plain language, and exports CSV (`rank,type,name,lat,lon,reach,cost,crew,start_day,end_day,overflow_avoided_ML`) and printable one-page plans.
-- **Placeholder assumptions:** Every cost, crew-day duration, lead time, and reach channel capacity constant lives in editable `web/data/assumptions.json` (`placeholder: replace with BBMP schedule of rates or ward engineer input`) and is badged **`placeholder`** in the UI.
+- **Example cost & crew defaults:** Every cost, crew-day duration, lead time, and reach channel capacity constant lives in editable `web/data/assumptions.json` and is labelled in the Plan Generator with *"These cost and crew numbers are example values. Change them to your own."* plus a collapsed *"Edit example rates, speeds & capacities"* drawer.
 - **Limits:** Uncalibrated 1D SCS-CN + placeholder capacity water-balance screening model (not a 2D calibrated hydrodynamic flood model); costs and durations are illustrative placeholders until replaced by BBMP schedule of rates or ward engineer inputs.
 
 ---

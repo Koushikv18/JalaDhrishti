@@ -52,7 +52,7 @@ console.log(JSON.stringify({
 def test_contexts_under_6kb_and_offline_fallback():
     out = run_node_esm("""
 import * as fs from 'fs';
-import { buildAuthorityContext, buildCitizenContext, MAX_CONTEXT_BYTES } from './web/js/advisor.js';
+import { buildAuthorityContext, buildCitizenContext, buildChatContext, MAX_CONTEXT_BYTES } from './web/js/advisor.js';
 import { buildOfflineFallback } from './web/js/advisor_fallback.js';
 
 const casc = JSON.parse(fs.readFileSync('web/data/cascade.json', 'utf8'));
@@ -72,25 +72,42 @@ const citCtx = buildCitizenContext({
   nearest: { ward: '19 - Kengeri', subbasin: 'Vrishabhavati', drain: 'Kengeri Drain (120 m)' },
   directoryEntries: dir.entries,
 });
+const chatCtx = buildChatContext({
+  wardName: '110 - Chikkalasandra',
+  riskTier: 'high',
+  riskScore: 72,
+  reasons: ['2 known flood spots within 1.5 km'],
+  complaints: 14,
+  directoryEntries: dir.entries,
+});
 
 const authFb = buildOfflineFallback({ mode: 'authority', context: authCtx, language: 'en' });
 const citFb = buildOfflineFallback({ mode: 'citizen', context: citCtx, language: 'en' });
+const chatFbEn = buildOfflineFallback({ mode: 'chat', context: chatCtx, question: 'What should I do before heavy rain?', language: 'en' });
+const chatFbKn = buildOfflineFallback({ mode: 'chat', context: chatCtx, question: 'ಕಾಲುವೆ ಕಟ್ಟಿದ್ದರೆ ಯಾರಿಗೆ ಕರೆ ಮಾಡಬೇಕು?', language: 'kn' });
 
 console.log(JSON.stringify({
   authBytes: Buffer.byteLength(JSON.stringify(authCtx), 'utf8'),
   citBytes: Buffer.byteLength(JSON.stringify(citCtx), 'utf8'),
+  chatBytes: Buffer.byteLength(JSON.stringify(chatCtx), 'utf8'),
+  chatHasGeo: 'lat' in chatCtx || 'lon' in chatCtx,
   limit: MAX_CONTEXT_BYTES,
   authItems: authFb.advice.items.length,
   authBanner: authFb.banner,
   citBanner: citFb.banner,
+  chatProvider: chatFbEn.provider,
+  chatReplyLen: chatFbEn.advice.reply.length,
+  chatKnHas1533: chatFbKn.advice.reply.includes('1533'),
   firstStepAuthority: citFb.advice.escalation_steps[0]?.authority,
   allUnverified: citFb.advice.escalation_steps.every(s => s.last_verified === null),
 }));
 """)
-    assert out["authBytes"] < 6000 and out["citBytes"] < 6000
+    assert out["authBytes"] < 6000 and out["citBytes"] < 6000 and out["chatBytes"] < 6000
+    assert out["chatHasGeo"] is False
     assert out["authItems"] >= 3
     assert out["authBanner"] == "Template advice (AI unavailable)"
     assert out["citBanner"] == "Template advice (AI unavailable)"
+    assert out["chatProvider"] == "offline" and out["chatReplyLen"] > 20 and out["chatKnHas1533"] is True
     assert "Emergency" in out["firstStepAuthority"] or "112" in out["firstStepAuthority"]
     assert out["allUnverified"] is True
 
@@ -107,9 +124,10 @@ def test_escalation_directory_unverified():
         assert e["last_verified"] is None
 
 
-def test_proxy_safeguards_and_header_auth():
+def test_proxy_safeguards_and_provider_chain():
     out = run_node_cjs("""
-const { handler, resetRateLimit } = require('./netlify/functions/advise');
+const { handler, resetRateLimit, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_MODEL } = require('./netlify/functions/advise');
+const { handler: healthHandler } = require('./netlify/functions/health');
 
 (async () => {
   resetRateLimit();
@@ -123,18 +141,10 @@ const { handler, resetRateLimit } = require('./netlify/functions/advise');
     }),
   };
 
-  // 1. Missing GEMINI_MODEL returns explicit JSON error
-  const noModel = await handler(baseEvent, { env: { GEMINI_API_KEY: 'dummy-key', GEMINI_MODEL: '' } });
-  // 2. Oversized payload (> 20 KB) rejected
-  const bigEvent = { ...baseEvent, body: JSON.stringify({ mode: 'authority', context: { pad: 'x'.repeat(21000) } }) };
-  const tooBig = await handler(bigEvent, { env: { GEMINI_API_KEY: 'dummy-key', GEMINI_MODEL: 'gemini-flash' } });
-  // 3. Disallowed mode rejected
-  const badMode = await handler({ ...baseEvent, body: JSON.stringify({ mode: 'admin', context: {} }) }, { env: { GEMINI_API_KEY: 'dummy-key', GEMINI_MODEL: 'gemini-flash' } });
-
-  // 4. Mock Gemini call verifies x-goog-api-key header + locks work_type back to supplied context
+  // Mock fetch that handles Gemini & OpenAI paths
   let capturedUrl = '';
   let capturedHeaderKey = '';
-  const mockFetch = async (url, opts) => {
+  const mockGeminiOk = async (url, opts) => {
     capturedUrl = url;
     capturedHeaderKey = opts.headers['x-goog-api-key'];
     return {
@@ -148,7 +158,7 @@ const { handler, resetRateLimit } = require('./netlify/functions/advise');
                 items: [{
                   id: 'p1',
                   reach_or_location: 'R1',
-                  work_type: 'lake_rejuvenation', // deliberately altered; server must lock back to 'maintenance'
+                  work_type: 'lake_rejuvenation', // altered; server must lock back to 'maintenance'
                   what_is_wrong: 'Blocked drain',
                   why: 'Silt blocks flow',
                   urgency: 'High',
@@ -164,41 +174,124 @@ const { handler, resetRateLimit } = require('./netlify/functions/advise');
       }),
     };
   };
-  const okResp = await handler(baseEvent, { env: { GEMINI_API_KEY: 'test-secret-123', GEMINI_MODEL: 'gemini-test-flash' }, fetchImpl: mockFetch });
-  const okParsed = JSON.parse(okResp.body);
 
-  // 5. Rate limit after 20 requests in 10 minutes
+  // 1. Empty GEMINI_MODEL uses documented default model instead of erroring
+  const defaultModelResp = await handler(baseEvent, { env: { GEMINI_API_KEY: 'test-secret-123', GEMINI_MODEL: '' }, fetchImpl: mockGeminiOk });
+  const defaultModelParsed = JSON.parse(defaultModelResp.body);
+
+  // 2. Oversized payload (> 20 KB) rejected
+  const bigEvent = { ...baseEvent, body: JSON.stringify({ mode: 'authority', context: { pad: 'x'.repeat(21000) } }) };
+  const tooBig = await handler(bigEvent, { env: { GEMINI_API_KEY: 'dummy-key', GEMINI_MODEL: 'gemini-flash' } });
+
+  // 3. Disallowed mode rejected
+  const badMode = await handler({ ...baseEvent, body: JSON.stringify({ mode: 'admin', context: {} }) }, { env: { GEMINI_API_KEY: 'dummy-key' } });
+
+  // 4. Gemini 429 + OpenAI success fallback (with empty OPENAI_MODEL using default + trimmed 6-msg history in chat mode)
+  let openAIHistoryLen = 0;
+  let geminiErrSecretSeen = false;
+  const mockGeminiFailOpenAIOk = async (url, opts) => {
+    if (url.includes('generativelanguage.googleapis.com')) {
+      return { ok: false, status: 429, text: async () => JSON.stringify({ error: { message: 'Quota exceeded for AIzaFakeSecret123456' } }) };
+    }
+    const bodyObj = JSON.parse(opts.body);
+    const userPayload = JSON.parse(bodyObj.messages[1].content);
+    openAIHistoryLen = (userPayload.history || []).length;
+    return {
+      ok: true,
+      json: async () => ({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              reply: 'Keep drain grates clear and move vehicles to higher ground.',
+              safety_reminder: 'AI can make mistakes. For emergencies call 112.',
+              suggestions: [],
+            }),
+          },
+        }],
+      }),
+    };
+  };
+  const chatEvent = {
+    httpMethod: 'POST',
+    headers: { 'x-forwarded-for': '10.0.0.9' },
+    body: JSON.stringify({
+      mode: 'chat',
+      language: 'en',
+      question: 'What should I do before heavy rain?',
+      history: Array.from({ length: 10 }, (_, idx) => ({ role: idx % 2 === 0 ? 'user' : 'assistant', text: `Msg ${idx}` })),
+      context: { ward_name: 'Kengeri', risk_tier: 'high', reasons: ['Flood spots near'] },
+    }),
+  };
+  const openaiResp = await handler(chatEvent, {
+    env: { GEMINI_API_KEY: 'AIzaFakeSecret123456', OPENAI_API_KEY: 'sk-test-secret-999', OPENAI_MODEL: '' },
+    fetchImpl: mockGeminiFailOpenAIOk,
+  });
+  const openaiParsed = JSON.parse(openaiResp.body);
+
+  // 5. Both missing / failing falls back cleanly to offline template with zero secret exposure
+  const offlineResp = await handler(chatEvent, {
+    env: { GEMINI_API_KEY: '', OPENAI_API_KEY: 'sk-secret-dont-leak' },
+    fetchImpl: async () => { throw new Error('Connection failed using sk-secret-dont-leak'); },
+  });
+  const offlineParsed = JSON.parse(offlineResp.body);
+  geminiErrSecretSeen = offlineResp.body.includes('sk-secret-dont-leak') || openaiResp.body.includes('AIzaFakeSecret123456');
+
+  // 6. Health endpoint reflects configured flags only (no keys)
+  const health = await healthHandler({ httpMethod: 'GET' }, { env: { GEMINI_API_KEY: 'g-secret', OPENAI_API_KEY: '' } });
+  const healthBody = JSON.parse(health.body);
+
+  // 7. Rate limit after 20 requests in 10 minutes
   let rateLimitedCode = null;
   for (let i = 0; i < 25; i++) {
-    const r = await handler({ ...baseEvent, headers: { 'x-forwarded-for': '10.0.0.2' } }, { env: { GEMINI_API_KEY: 'test-secret-123', GEMINI_MODEL: 'gemini-test-flash' }, fetchImpl: mockFetch });
+    const r = await handler({ ...baseEvent, headers: { 'x-forwarded-for': '10.0.0.2' } }, { env: { GEMINI_API_KEY: 'test-secret-123' }, fetchImpl: mockGeminiOk });
     if (r.statusCode === 429) { rateLimitedCode = 429; break; }
   }
 
   console.log(JSON.stringify({
-    noModelStatus: noModel.statusCode,
-    noModelErr: JSON.parse(noModel.body).error,
+    defaultStatus: defaultModelResp.statusCode,
+    defaultProvider: defaultModelParsed.provider,
+    defaultModel: defaultModelParsed.model,
+    expectedDefaultGemini: DEFAULT_GEMINI_MODEL,
     tooBigStatus: tooBig.statusCode,
     badModeStatus: badMode.statusCode,
-    okStatus: okResp.statusCode,
     urlHasKey: capturedUrl.includes('test-secret-123'),
     headerKeyOk: capturedHeaderKey === 'test-secret-123',
-    lockedWorkType: okParsed.advice.items[0].work_type,
+    lockedWorkType: defaultModelParsed.advice.items[0].work_type,
+    openaiStatus: openaiResp.statusCode,
+    openaiProvider: openaiParsed.provider,
+    openaiModel: openaiParsed.model,
+    expectedDefaultOpenAI: DEFAULT_OPENAI_MODEL,
+    openAIHistoryLen,
+    offlineStatus: offlineResp.statusCode,
+    offlineProvider: offlineParsed.provider,
+    secretLeaked: geminiErrSecretSeen,
+    healthGemini: healthBody.providers.gemini,
+    healthOpenAI: healthBody.providers.openai,
+    healthHasSecret: health.body.includes('g-secret'),
     rateLimitedCode,
   }));
 })();
 """)
-    assert out["noModelStatus"] == 500 and "GEMINI_MODEL" in out["noModelErr"]
+    assert out["defaultStatus"] == 200 and out["defaultProvider"] == "gemini"
+    assert out["defaultModel"] == out["expectedDefaultGemini"]
     assert out["tooBigStatus"] == 413
     assert out["badModeStatus"] == 400
-    assert out["okStatus"] == 200
     assert out["urlHasKey"] is False and out["headerKeyOk"] is True
     assert out["lockedWorkType"] == "maintenance"
+    assert out["openaiStatus"] == 200 and out["openaiProvider"] == "openai"
+    assert out["openaiModel"] == out["expectedDefaultOpenAI"]
+    assert out["openAIHistoryLen"] == 6
+    assert out["offlineStatus"] == 200 and out["offlineProvider"] == "offline"
+    assert out["secretLeaked"] is False
+    assert out["healthGemini"] is True and out["healthOpenAI"] is False and out["healthHasSecret"] is False
     assert out["rateLimitedCode"] == 429
 
 
 def test_no_api_key_or_secrets_in_web():
     ai_prefix = "AI" + "za"
+    oai_prefix = "sk-" + "proj"
     env_secret = os.environ.get("GEMINI_API_KEY", "").strip()
+    oai_secret = os.environ.get("OPENAI_API_KEY", "").strip()
     offenders = []
     for path in (ROOT / "web").rglob("*"):
         if not path.is_file():
@@ -206,12 +299,14 @@ def test_no_api_key_or_secrets_in_web():
         if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".ico", ".tif", ".woff2"}:
             continue
         txt = path.read_text(encoding="utf-8", errors="ignore")
-        if ai_prefix in txt:
+        if ai_prefix in txt or oai_prefix in txt:
             offenders.append(f"{path}: contains forbidden key prefix")
-        if "GEMINI_API_KEY" in txt:
-            offenders.append(f"{path}: mentions GEMINI_API_KEY")
+        if "GEMINI_API_KEY" in txt or "OPENAI_API_KEY" in txt:
+            offenders.append(f"{path}: mentions API key env var")
         if env_secret and env_secret in txt:
             offenders.append(f"{path}: leaks live GEMINI_API_KEY value")
+        if oai_secret and oai_secret in txt:
+            offenders.append(f"{path}: leaks live OPENAI_API_KEY value")
     assert not offenders, "Secret check failed:\n" + "\n".join(offenders)
 
 
@@ -220,7 +315,7 @@ if __name__ == "__main__":
         test_work_type_rules,
         test_contexts_under_6kb_and_offline_fallback,
         test_escalation_directory_unverified,
-        test_proxy_safeguards_and_header_auth,
+        test_proxy_safeguards_and_provider_chain,
         test_no_api_key_or_secrets_in_web,
     ]
     for fn in tests:

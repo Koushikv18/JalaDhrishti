@@ -5,7 +5,7 @@ import {
   buildInterventionCatalogue, optimisePlan, runBaselines, runBudgetSweep,
   planToCsv, CREW_TYPES, CREW_LABELS,
 } from './plan.js';
-import { buildAuthorityContext, buildCitizenContext, requestAdvice } from './advisor.js';
+import { buildAuthorityContext, buildCitizenContext, buildChatContext, requestAdvice } from './advisor.js';
 import { buildOfflineFallback } from './advisor_fallback.js';
 
 export { scsRunoffMm, buildCascadeGraph, simulateCascade };
@@ -104,6 +104,27 @@ const START_COPY = {
       { key: 'Chikkalasandra', label: 'Chikkalasandra' },
     ],
     yourSpot: 'Your current spot',
+    chatTitle: 'Ask the AI helper',
+    chatSub: 'Ask in plain words about this area’s flood risk, rain prep, or blocked drains.',
+    chatChips: [
+      'What should I do before heavy rain?',
+      'Who do I call about a blocked drain?',
+      'Is my street safe to park on?',
+    ],
+    chatPh: 'Ask a question about flooding or drains…',
+    chatSend: 'Ask',
+    chatStop: 'Stop',
+    chatRetry: 'Retry',
+    chatClear: 'Clear chat',
+    chatCopy: 'Copy',
+    chatCopied: '✓ Copied',
+    chatWa: 'WhatsApp',
+    chatTyping: 'Thinking…',
+    chatDisclaimer: 'AI can make mistakes. For emergencies call 112.',
+    chatOffline: 'The AI helper is offline right now. Here is general advice instead.',
+    chatStopped: 'Stopped answering. You can ask again or tap Retry.',
+    chatError: 'Could not reach the helper just now. Tap Retry or try again.',
+    provNames: { gemini: 'Gemini', openai: 'OpenAI', offline: 'offline' },
   },
   kn: {
     headline: 'ನನ್ನ ಪ್ರದೇಶದಲ್ಲಿ ಪ್ರವಾಹದ ಅಪಾಯವಿದೆಯೇ?',
@@ -175,6 +196,27 @@ const START_COPY = {
       { key: 'Chikkalasandra', label: 'ಚಿಕ್ಕಲ್ಲಸಂದ್ರ' },
     ],
     yourSpot: 'ನಿಮ್ಮ ಪ್ರಸ್ತುತ ಸ್ಥಳ',
+    chatTitle: 'AI ಸಹಾಯಕರನ್ನು ಕೇಳಿ',
+    chatSub: 'ಈ ಪ್ರದೇಶದ ಅಪಾಯ, ಮಳೆ ಸಿದ್ಧತೆ ಅಥವಾ ಕಾಲುವೆ ದೂರಿನ ಬಗ್ಗೆ ಸರಳವಾಗಿ ಕೇಳಿ.',
+    chatChips: [
+      'ಭಾರಿ ಮಳೆಗೆ ಮುನ್ನ ನಾನು ಏನು ಮಾಡಬೇಕು?',
+      'ಕಾಲುವೆ ಕಟ್ಟಿದ್ದರೆ ಯಾರಿಗೆ ಕರೆ ಮಾಡಬೇಕು?',
+      'ನನ್ನ ಬೀದಿಯಲ್ಲಿ ವಾಹನ ನಿಲ್ಲಿಸುವುದು ಸುರಕ್ಷಿತವೇ?',
+    ],
+    chatPh: 'ಪ್ರವಾಹ ಅಥವಾ ಕಾಲುವೆ ಬಗ್ಗೆ ಪ್ರಶ್ನೆ ಬರೆಯಿರಿ…',
+    chatSend: 'ಕೇಳಿ',
+    chatStop: 'ನಿಲ್ಲಿಸಿ',
+    chatRetry: 'ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ',
+    chatClear: 'ಚಾಟ್ ತೆರವು',
+    chatCopy: 'ನಕಲಿಸಿ',
+    chatCopied: '✓ ನಕಲಿಸಲಾಗಿದೆ',
+    chatWa: 'ವಾಟ್ಸಾಪ್',
+    chatTyping: 'ಉತ್ತರ ಹುಡುಕುತ್ತಿದ್ದೇನೆ…',
+    chatDisclaimer: 'AI ತಪ್ಪುಗಳನ್ನು ಮಾಡಬಹುದು. ತುರ್ತು ಸಂದರ್ಭದಲ್ಲಿ 112ಕ್ಕೆ ಕರೆ ಮಾಡಿ.',
+    chatOffline: 'AI ಸಹಾಯಕ ಈಗ ಆಫ್‌ಲೈನ್ ಆಗಿದೆ. ಬದಲಿಗೆ ಸಾಮಾನ್ಯ ಸಲಹೆ ಇಲ್ಲಿದೆ.',
+    chatStopped: 'ಉತ್ತರ ನಿಲ್ಲಿಸಲಾಗಿದೆ. ಮತ್ತೆ ಕೇಳಿ ಅಥವಾ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+    chatError: 'ಸಹಾಯಕರನ್ನು ಸಂಪರ್ಕಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+    provNames: { gemini: 'Gemini', openai: 'OpenAI', offline: 'ಆಫ್‌ಲೈನ್' },
   },
 };
 
@@ -242,6 +284,10 @@ export function renderStart(el, { loaded, map, lang = 'en', onNavigate, panelEl,
     const resolved = resolveWardFeature(c.key, wardsFC);
     return resolved ? { ...c, ...resolved } : null;
   }).filter(Boolean);
+  let dirEntriesPromise = null;
+  const getDirEntries = () => (dirEntriesPromise ??= loadJSON('escalation_directory.json').then(d => d?.entries || []).catch(() => []));
+  let activeChatCtrl = null;
+  const chatLogsByWard = new Map();
 
   el.innerHTML = `<h2>${esc(T.headline)}</h2>
     <p class="muted">${esc(T.sub)}</p>
@@ -333,6 +379,26 @@ export function renderStart(el, { loaded, map, lang = 'en', onNavigate, panelEl,
         <ul>${bullets.map(b => `<li>${esc(b)}</li>`).join('')}</ul>
         <h3 style="margin-bottom:4px">${esc(T.doTitle)}</h3>
         <ul>${T.doList.map(d => `<li>${esc(d)}</li>`).join('')}</ul>
+        <div class="chat-box" id="start-ai-chat" aria-label="${esc(T.chatTitle)}">
+          <div class="chat-head">
+            <b>${esc(T.chatTitle)}</b>
+            <button type="button" id="chat-clear-btn" class="btn ghost chat-clear-btn">${esc(T.chatClear)}</button>
+          </div>
+          <p class="muted" style="margin:2px 0 8px;font-size:.875rem">${esc(T.chatSub)}</p>
+          <div class="chat-chips" role="group" aria-label="${esc(T.chatTitle)}">
+            ${T.chatChips.map((q, qi) => `<button type="button" class="btn ghost chat-chip-btn" data-chat-q="${qi}">${esc(q)}</button>`).join('')}
+          </div>
+          <div id="chat-log" class="chat-log" role="log" aria-live="polite"></div>
+          <div id="chat-status" class="chat-status" role="status" aria-live="polite" hidden>
+            <span id="chat-status-txt">${esc(T.chatTyping)}</span>
+            <button type="button" id="chat-stop-btn" class="btn ghost chat-stop-btn">${esc(T.chatStop)}</button>
+          </div>
+          <form id="chat-form" class="chat-form">
+            <input id="chat-input" type="text" maxlength="350" placeholder="${esc(T.chatPh)}" aria-label="${esc(T.chatPh)}">
+            <button type="submit" id="chat-send-btn" class="btn">${esc(T.chatSend)}</button>
+          </form>
+          <p class="chat-disclaimer">${esc(T.chatDisclaimer)}</p>
+        </div>
         <div class="action-grid">
           <a class="btn call" href="tel:1533">${esc(T.call1533)}</a>
           <a class="btn ghost" href="tel:112">${esc(T.call112)}</a>
@@ -344,6 +410,137 @@ export function renderStart(el, { loaded, map, lang = 'en', onNavigate, panelEl,
           <button type="button" id="start-again-btn" class="btn ghost">${esc(T.againBtn)}</button>
         </div>
       </div>`;
+
+      const wardKey = r.wardName;
+      if (!chatLogsByWard.has(wardKey)) chatLogsByWard.set(wardKey, []);
+      const chatMessages = chatLogsByWard.get(wardKey);
+
+      const chatLogEl = cardBox.querySelector('#chat-log');
+      const chatStatusEl = cardBox.querySelector('#chat-status');
+      const chatInputEl = cardBox.querySelector('#chat-input');
+      const chatSendBtn = cardBox.querySelector('#chat-send-btn');
+
+      const renderChatLog = () => {
+        if (!chatLogEl) return;
+        chatLogEl.innerHTML = chatMessages.map((m, idx) => {
+          if (m.role === 'user') {
+            return `<div class="chat-msg user"><div class="chat-bubble">${esc(m.text)}</div></div>`;
+          }
+          const provTag = T.provNames?.[m.provider || 'offline'] || m.provider || 'offline';
+          const copyText = [m.text, m.safetyReminder].filter(Boolean).join('\n');
+          const msgWaHref = `https://wa.me/?text=${encodeURIComponent(`JalaDrishti (${r.wardName}): ${copyText}`)}`;
+          return `<div class="chat-msg assistant ${m.error ? 'is-err' : ''}">
+            <div class="chat-bubble">
+              <div class="chat-msg-meta"><span class="chat-prov">${esc(provTag)}</span>${m.offlineBanner ? `<span class="chat-off-note">${esc(T.chatOffline)}</span>` : ''}</div>
+              <p style="margin:4px 0">${esc(m.text)}</p>
+              ${m.safetyReminder ? `<p class="muted" style="margin:4px 0 0;font-size:.82rem">${esc(m.safetyReminder)}</p>` : ''}
+              <div class="chat-msg-actions">
+                <button type="button" class="btn ghost chat-act-btn" data-copy-idx="${idx}">${esc(T.chatCopy)}</button>
+                <a class="btn ghost chat-act-btn" href="${esc(msgWaHref)}" target="_blank" rel="noopener noreferrer">${esc(T.chatWa)}</a>
+                ${m.retryQuestion ? `<button type="button" class="btn ghost chat-act-btn" data-retry-idx="${idx}">${esc(T.chatRetry)}</button>` : ''}
+              </div>
+            </div>
+          </div>`;
+        }).join('');
+
+        chatLogEl.querySelectorAll('[data-copy-idx]').forEach(btn => {
+          btn.onclick = async () => {
+            const item = chatMessages[+btn.dataset.copyIdx];
+            if (!item) return;
+            try { await navigator.clipboard?.writeText([item.text, item.safetyReminder].filter(Boolean).join('\n')); } catch { /* ignore */ }
+            btn.textContent = T.chatCopied;
+            setTimeout(() => { if (btn.isConnected) btn.textContent = T.chatCopy; }, 1800);
+          };
+        });
+        chatLogEl.querySelectorAll('[data-retry-idx]').forEach(btn => {
+          btn.onclick = () => {
+            const item = chatMessages[+btn.dataset.retryIdx];
+            if (item?.retryQuestion) askAiHelper(item.retryQuestion, { forceRetry: true });
+          };
+        });
+      };
+
+      const askAiHelper = async (rawQ, { forceRetry = false } = {}) => {
+        const q = String(rawQ || '').trim();
+        if (!q) return;
+        activeChatCtrl?.abort();
+        activeChatCtrl = new AbortController();
+
+        chatMessages.push({ role: 'user', text: q });
+        renderChatLog();
+        chatInputEl.value = '';
+        chatSendBtn.disabled = true;
+        chatStatusEl.hidden = false;
+
+        let res = null;
+        let wasAborted = false;
+        let failedMsg = null;
+        try {
+          const directoryEntries = await getDirEntries();
+          // Ground solely on visible card facts — NEVER send GPS coordinates or personal data
+          const ctx = buildChatContext({
+            wardName: r.wardName,
+            riskTier: r.tier,
+            riskScore: r.score,
+            reasons: bullets,
+            complaints: r.complaints,
+            isOutside: false,
+            directoryEntries,
+          });
+          const hist = chatMessages.filter(x => !x.error).slice(-7, -1).map(x => ({ role: x.role, text: x.text }));
+          res = await requestAdvice({
+            mode: 'chat',
+            context: ctx,
+            question: q,
+            history: hist,
+            language: lang === 'kn' ? 'kn' : 'en',
+            signal: activeChatCtrl.signal,
+            forceRetry,
+          });
+        } catch (err) {
+          if (err?.name === 'AbortError') {
+            wasAborted = true;
+          } else {
+            failedMsg = err?.message || T.chatError;
+          }
+        } finally {
+          chatSendBtn.disabled = false;
+          chatStatusEl.hidden = true;
+          activeChatCtrl = null;
+        }
+
+        if (wasAborted) {
+          chatMessages.push({ role: 'assistant', provider: 'offline', text: T.chatStopped, error: true, retryQuestion: q });
+        } else if (failedMsg) {
+          chatMessages.push({ role: 'assistant', provider: 'offline', text: T.chatError, error: true, retryQuestion: q });
+        } else if (res) {
+          const reply = res.advice?.reply || String(res.advice || '');
+          const isOff = res.source === 'fallback' || res.provider === 'offline';
+          chatMessages.push({
+            role: 'assistant',
+            provider: res.provider || (isOff ? 'offline' : 'gemini'),
+            offlineBanner: isOff,
+            text: reply,
+            safetyReminder: res.advice?.safety_reminder || T.chatDisclaimer,
+          });
+        }
+        renderChatLog();
+      };
+
+      renderChatLog();
+      cardBox.querySelectorAll('.chat-chip-btn[data-chat-q]').forEach(btn => {
+        btn.onclick = () => askAiHelper(T.chatChips[+btn.dataset.chatQ]);
+      });
+      cardBox.querySelector('#chat-stop-btn')?.addEventListener('click', () => activeChatCtrl?.abort());
+      cardBox.querySelector('#chat-clear-btn')?.addEventListener('click', () => {
+        activeChatCtrl?.abort();
+        chatMessages.length = 0;
+        renderChatLog();
+      });
+      cardBox.querySelector('#chat-form')?.addEventListener('submit', e => {
+        e.preventDefault();
+        askAiHelper(chatInputEl.value);
+      });
 
       cardBox.querySelector('#start-to-sim')?.addEventListener('click', () => onNavigate('cascade'));
       cardBox.querySelector('#start-copy-btn')?.addEventListener('click', async btn => {
@@ -856,6 +1053,7 @@ async function fetchJsonTimeout(url, timeoutMs = 8000) {
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const resp = await fetch(url, { signal: ctrl.signal });
+    if (resp.status === 429) throw new Error('Weather service rate-limited (try again shortly)');
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     return await resp.json();
   } catch (err) {
@@ -917,10 +1115,12 @@ async function fetchOpenMeteoFallback() {
   });
 }
 
+const FORECAST_TTL_MS = 3 * 60 * 60 * 1000;
+
 async function fetchForecast() {
   try {
     const cached = JSON.parse(localStorage.getItem(FORECAST_CACHE_KEY) || 'null');
-    if (cached && (Date.now() - cached.fetchedAt) < 30 * 60 * 1000 && Array.isArray(cached.stations) && cached.stations.length) {
+    if (cached && (Date.now() - cached.fetchedAt) < FORECAST_TTL_MS && Array.isArray(cached.stations) && cached.stations.length) {
       return { ...cached, fromCache: true };
     }
   } catch { /* ignore */ }
@@ -968,6 +1168,37 @@ export async function renderCascade(el, map, lang = 'en') {
   const riverFeatById = new Map(rivers.features.map(f => [f.properties.id, f]));
   const { orderedNodes, stretchLabel } = buildStretchLabels(casc.nodes, riverFeatById, wardsFC, kn);
   const candidates = buildCandidates(casc, stretchLabel, kn);
+
+  const reachPlace = reachId => {
+    const n = graph.byId.get(Number(reachId));
+    return n ? stretchLabel(n) : (kn ? 'ವೃಷಭಾವತಿ ಕಾಲುವೆ' : 'Vrishabhavati drain');
+  };
+  const actionVerb = type => {
+    if (type === 'bottleneck_clearing') return kn ? 'ತಡೆಹಿಡಿದ ಕಾಲುವೆ ತೆರವು' : 'Clear blocked drain';
+    if (type === 'lake_restoration') return kn ? 'ಕಳೆದುಹೋದ ಕೆರೆ ಪುನರುಜ್ಜೀವನ' : 'Restore lost lake';
+    if (type === 'encroachment_removal') return kn ? 'ಅತಿಕ್ರಮಣ ತೆರವು' : 'Remove encroachment';
+    return kn ? 'ಕಾಲುವೆ ದುರಸ್ತಿ' : 'Drain repair';
+  };
+  const extractLakeName = rawName => {
+    const cleaned = String(rawName || '')
+      .replace(/\s*\(Reach\s+\d+\)\s*$/i, '')
+      .replace(/^(Restore|Lake)\s+/i, '')
+      .trim();
+    if (!cleaned || /^nan\b/i.test(cleaned) || /drain|tributary/i.test(cleaned)) return '';
+    return cleaned;
+  };
+  const humanPlanLabel = item => {
+    const place = reachPlace(item.reach);
+    if (item.type === 'lake_restoration') {
+      const lake = extractLakeName(item.name);
+      if (kn) return lake ? `${lake} ಕೆರೆ ಪುನರುಜ್ಜೀವನ (${place})` : `${place} ಬಳಿ ಕೆರೆ ಪುನರುಜ್ಜೀವನ`;
+      return lake ? `Restore lost lake ${lake} (${place})` : `Restore lost lake near ${place}`;
+    }
+    if (item.type === 'encroachment_removal') {
+      return kn ? `${place} ಕಾಲುವೆ ಅಂಚಿನ ಅತಿಕ್ರಮಣ ತೆರವು` : `Remove encroachment along drain near ${place}`;
+    }
+    return kn ? `${place} ಬಳಿ ತಡೆಹಿಡಿದ ಕಾಲುವೆ ತೆರವು` : `Clear blocked drain near ${place}`;
+  };
   const activeFixes = new Set();
   let forecastRainMm = null;
   let forecastMeta = null;
@@ -1044,47 +1275,47 @@ export async function renderCascade(el, map, lang = 'en') {
       </select>
     </div>
 
-    <section id="c-plan-panel" class="plan-card" aria-label="Constrained Plan Generator">
+    <section id="c-plan-panel" class="plan-card" aria-label="${kn ? 'ನಿರ್ಬಂಧಿತ ಯೋಜನೆ ತಯಾರಕ' : 'Constrained Plan Generator'}">
       <div class="ch-card-head">
-        <h3 style="margin:0">${kn ? 'ನಿರ್ಬಂಧಿತ ಯೋಜನೆ ತಯಾರಕ (Plan)' : 'Plan Generator'}</h3>
-        <span class="badge Placeholder" title="placeholder: replace with BBMP schedule of rates or ward engineer input">placeholder rates</span>
+        <h3 style="margin:0">${kn ? 'ಕೆಲಸಗಳ ಯೋಜನೆ (Plan Generator)' : 'Plan Generator'}</h3>
       </div>
-      <p class="muted" style="margin:4px 0">Picks &amp; schedules lake restoration, bottleneck clearing, and encroachment removal to avoid the most overflow within your limits.</p>
+      <p class="muted" style="margin:4px 0">${kn ? 'ನಿಮ್ಮ ಬಜೆಟ್, ತಂಡಗಳು ಮತ್ತು ಸಮಯದೊಳಗೆ ನೀರು ತುಂಬುವುದನ್ನು ತಡೆಯಲು ಅತ್ಯುತ್ತಮ ಕೆಲಸಗಳನ್ನು ಆಯ್ಕೆ ಮಾಡುತ್ತದೆ.' : 'Picks &amp; schedules lake restoration, blocked-drain clearing, and encroachment removal to reduce flooding within your limits.'}</p>
+      <p class="muted plan-example-note" style="margin:4px 0 8px">${kn ? 'ಇಲ್ಲಿನ ವೆಚ್ಚ ಮತ್ತು ತಂಡಗಳ ಸಂಖ್ಯೆಗಳು ಉದಾಹರಣೆ ಮೌಲ್ಯಗಳಾಗಿವೆ. ನಿಮ್ಮ ಮಾಹಿತಿಗೆ ತಕ್ಕಂತೆ ಬದಲಾಯಿಸಿ.' : 'These cost and crew numbers are example values. Change them to your own.'}</p>
       <div class="plan-grid">
-        <label><span>Budget (Rs lakh) <span class="badge Placeholder">placeholder</span></span><input id="p-budget" type="number" min="0" max="5000" step="10" value="${initBudget}"></label>
-        <label><span>Monsoon deadline (days) <span class="badge Placeholder">placeholder</span></span><input id="p-deadline" type="number" min="5" max="365" step="5" value="${initDeadline}"></label>
-        <label><span>Working days/week <span class="badge Placeholder">placeholder</span></span><input id="p-workdays" type="number" min="1" max="7" step="1" value="${initWorkdays}"></label>
-        <label><span>Weather / access loss (%) <span class="badge Placeholder">placeholder</span></span><input id="p-weather" type="number" min="0" max="80" step="5" value="${initWeather}"></label>
-        <label><span>Desilting crews <span class="badge Placeholder">placeholder</span></span><input id="p-crew-desilting_crew" type="number" min="0" max="20" step="1" value="${aVal('default_crews_desilting', 2)}"></label>
-        <label><span>Civil crews <span class="badge Placeholder">placeholder</span></span><input id="p-crew-civil_crew" type="number" min="0" max="20" step="1" value="${aVal('default_crews_civil', 2)}"></label>
-        <label><span>Enforcement teams <span class="badge Placeholder">placeholder</span></span><input id="p-crew-enforcement_team" type="number" min="0" max="20" step="1" value="${aVal('default_crews_enforcement', 2)}"></label>
-        <label><span>Lake contractors <span class="badge Placeholder">placeholder</span></span><input id="p-crew-lake_contractor" type="number" min="0" max="20" step="1" value="${aVal('default_crews_lake', 2)}"></label>
-        <label><span>Vulnerable / flood weight</span><input id="p-priority" type="number" min="0" max="10" step="0.5" value="${initPriority}"></label>
-        <label style="justify-content:flex-end"><span>Sub-basin balance</span><span><input id="p-spread" type="checkbox" style="width:auto;vertical-align:middle"> Spread Upper/Lower</span></label>
+        <label title="example value"><span>${kn ? 'ಬಜೆಟ್ (ಲಕ್ಷ ರೂ.)' : 'Budget (Rs lakh)'}</span><input id="p-budget" title="example value" type="number" min="0" max="5000" step="10" value="${initBudget}"></label>
+        <label title="example value"><span>${kn ? 'ಗಡುವು (ದಿನಗಳು)' : 'Deadline (days)'}</span><input id="p-deadline" title="example value" type="number" min="5" max="365" step="5" value="${initDeadline}"></label>
+        <label title="example value"><span>${kn ? 'ವಾರದಲ್ಲಿ ಕೆಲಸದ ದಿನಗಳು' : 'Working days/week'}</span><input id="p-workdays" title="example value" type="number" min="1" max="7" step="1" value="${initWorkdays}"></label>
+        <label title="example value"><span>${kn ? 'ಮಳೆ/ಅಡ್ಡಿ ನಷ್ಟ (%)' : 'Weather / access loss (%)'}</span><input id="p-weather" title="example value" type="number" min="0" max="80" step="5" value="${initWeather}"></label>
+        <label title="example value"><span>${kn ? 'ಹೂಳು ತೆಗೆಯುವ ತಂಡಗಳು' : 'Desilting crews'}</span><input id="p-crew-desilting_crew" title="example value" type="number" min="0" max="20" step="1" value="${aVal('default_crews_desilting', 2)}"></label>
+        <label title="example value"><span>${kn ? 'ಸಿವಿಲ್ ತಂಡಗಳು' : 'Civil crews'}</span><input id="p-crew-civil_crew" title="example value" type="number" min="0" max="20" step="1" value="${aVal('default_crews_civil', 2)}"></label>
+        <label title="example value"><span>${kn ? 'ತಪಾಸಣಾ ತಂಡಗಳು' : 'Enforcement teams'}</span><input id="p-crew-enforcement_team" title="example value" type="number" min="0" max="20" step="1" value="${aVal('default_crews_enforcement', 2)}"></label>
+        <label title="example value"><span>${kn ? 'ಕೆರೆ ಗುತ್ತಿಗೆದಾರರು' : 'Lake contractors'}</span><input id="p-crew-lake_contractor" title="example value" type="number" min="0" max="20" step="1" value="${aVal('default_crews_lake', 2)}"></label>
+        <label title="example value"><span>${kn ? 'ತಗ್ಗು ಪ್ರದೇಶ ಆದ್ಯತೆ' : 'Flood-spot priority weight'}</span><input id="p-priority" type="number" min="0" max="10" step="0.5" value="${initPriority}"></label>
+        <label style="justify-content:flex-end"><span>${kn ? 'ಮೇಲ್/ಕೆಳ ಕಣಿವೆ ಸಮತೋಲನ' : 'Upper/lower valley balance'}</span><span style="display:flex;align-items:center;gap:6px"><input id="p-spread" type="checkbox" style="width:auto"> ${kn ? 'ಎಲ್ಲಾ ಭಾಗಗಳಿಗೆ ಹಂಚಿ' : 'Spread across valley'}</span></label>
       </div>
       <div class="row no-print" style="flex-wrap:wrap;gap:6px;margin:8px 0">
-        <button id="p-run-btn" type="button" class="btn">Generate / Update Plan</button>
+        <button id="p-run-btn" type="button" class="btn">${kn ? 'ಯೋಜನೆ ತಯಾರಿಸಿ / ನವೀಕರಿಸಿ' : 'Generate / Update Plan'}</button>
         <button id="p-ai-btn" type="button" class="btn">${kn ? 'AI ಸಲಹೆ' : 'AI advice'}</button>
-        <button id="p-map-toggle" type="button" class="btn ghost" title="Toggle map reaches between baseline scenario and after-plan">Map: Baseline</button>
-        <button id="p-csv-btn" type="button" class="btn ghost">Download CSV</button>
-        <button id="p-print-btn" type="button" class="btn ghost">Print one-page plan</button>
+        <button id="p-map-toggle" type="button" class="btn ghost" aria-pressed="false" title="${kn ? 'ಮೂಲ ಸ್ಥಿತಿ ಮತ್ತು ಯೋಜನೆಯ ನಂತರದ ನಕ್ಷೆ ಬದಲಿಸಿ' : 'Switch map lines between baseline and after this plan'}">${kn ? 'ನಕ್ಷೆ: ಮೂಲ ಸ್ಥಿತಿ' : 'Map: Baseline'}</button>
+        <button id="p-csv-btn" type="button" class="btn ghost">${kn ? 'CSV ಉಳಿಸಿ' : 'Download CSV'}</button>
+        <button id="p-print-btn" type="button" class="btn ghost">${kn ? 'ಪ್ರಿಂಟ್ ಮಾಡಿ' : 'Print plan'}</button>
       </div>
       <div id="p-ai-box" class="ai-box" aria-live="polite"></div>
-      <details id="p-overrides-box" class="no-print"><summary>Pin or exclude specific interventions (<span id="p-ovr-count">0</span> active)</summary>
+      <details id="p-overrides-box" class="no-print"><summary>${kn ? 'ನಿರ್ದಿಷ್ಟ ಕೆಲಸಗಳನ್ನು ಸೇರಿಸಿ ಅಥವಾ ಕೈಬಿಡಿ' : 'Pin or skip specific jobs'} (<span id="p-ovr-count">0</span> ${kn ? 'ಆಯ್ಕೆ' : 'selected'})</summary>
         <div id="p-overrides-body"></div>
       </details>
-      <details id="p-assumptions-box" class="no-print"><summary>Edit placeholder rates, speeds &amp; capacities (<span id="p-assump-count">${(assumptionsState.items || []).length}</span> placeholders)</summary>
+      <details id="p-assumptions-box" class="no-print"><summary>${kn ? 'ಉದಾಹರಣೆ ದರಗಳು ಮತ್ತು ವೇಗ ಬದಲಿಸಿ' : 'Edit example rates, speeds &amp; capacities'} (<span id="p-assump-count">${(assumptionsState.items || []).length}</span>)</summary>
         <div id="p-assumptions-body"></div>
       </details>
-      <div id="p-results"></div>
+      <div id="p-results" aria-live="polite"></div>
     </section>
 
     <div id="c-out"></div>
     <div class="notice" style="padding:10px 12px">
       <b id="c-lake-kpi">${kn ? 'ಕಳೆದುಹೋದ ಕೆರೆಗಳು ನೀರು ಹಿಡಿದಿಟ್ಟುಕೊಳ್ಳಬಹುದಿತ್ತು.' : 'Lost lakes could have held about – billion litres.'}</b>
       <div class="muted" id="c-lake-sub"></div>
-      <label class="lrow" style="margin-top:6px">${kn ? 'ಕೆರೆ ಆಳ (ಅಂದಾಜು):' : 'If restored lake depth was:'} <b id="c-depth-val">1.0</b> ${kn ? 'ಮೀ' : 'm'} <span class="badge Placeholder">placeholder</span>
-        <input id="c-depth" type="range" min="0.5" max="2.0" step="0.1" value="1.0" aria-label="${kn ? 'ಕೆರೆ ಆಳ ಮೀಟರ್‌ಗಳಲ್ಲಿ' : 'Assumed lake depth in metres'}">
+      <label class="lrow" style="margin-top:6px" title="example value">${kn ? 'ಕೆರೆ ಆಳ (ಅಂದಾಜು):' : 'If restored lake depth was:'} <b id="c-depth-val">1.0</b> ${kn ? 'ಮೀ' : 'm'}
+        <input id="c-depth" type="range" min="0.5" max="2.0" step="0.1" value="1.0" title="example value" aria-label="${kn ? 'ಕೆರೆ ಆಳ ಮೀಟರ್‌ಗಳಲ್ಲಿ' : 'Assumed lake depth in metres'}">
       </label>
     </div>
     <details id="c-sensors-details" style="margin-top:10px"><summary>${kn ? 'ಸಂಶೋಧಕರಿಗೆ: ಲೆಕ್ಕಾಚಾರದ ವಿಧಾನ ಮತ್ತು ಸೆನ್ಸರ್ ಪರೀಕ್ಷೆ' : 'For researchers: how we calculated this &amp; sensor alerts'}</summary>
@@ -1149,12 +1380,12 @@ export async function renderCascade(el, map, lang = 'en') {
     const items = assumptionsState.items || [];
     el.querySelector('#p-assump-count').textContent = items.length;
     box.innerHTML = `
-      <p class="muted" style="margin:0 0 6px">${esc(assumptionsState.note || 'All values below are placeholders.')} <button id="p-assump-reset" type="button" class="btn ghost" style="padding:2px 8px;font-size:11px;margin-left:6px">Reset defaults</button></p>
+      <p class="muted" style="margin:0 0 6px">${kn ? 'ಈ ವೆಚ್ಚ ಮತ್ತು ಸಮಯದ ಅಂಕಿಗಳು ಉದಾಹರಣೆ ಮೌಲ್ಯಗಳಾಗಿವೆ.' : 'Example planning assumptions (change any value to test your own numbers).'} <button id="p-assump-reset" type="button" class="btn ghost" style="padding:2px 8px;font-size:11px;margin-left:6px">${kn ? 'ಮೂಲಕ್ಕೆ ಮರಳಿಸಿ' : 'Reset defaults'}</button></p>
       <div style="max-height:240px;overflow:auto">
-        <table><thead><tr><th>Assumption <span class="badge Placeholder">placeholder</span></th><th>Value</th><th>Unit</th></tr></thead><tbody>
+        <table><thead><tr><th>${kn ? 'ಅಂದಾಜು ಅಂಶ' : 'Example assumption'}</th><th>${kn ? 'ಮೌಲ್ಯ' : 'Value'}</th><th>${kn ? 'ಘಟಕ' : 'Unit'}</th></tr></thead><tbody>
           ${items.map(it => `<tr>
-            <td><small>${esc(it.name)}</small> <span class="badge Placeholder" title="${esc(it.note)}">placeholder</span></td>
-            <td><input type="number" step="any" data-assump-id="${esc(it.id)}" value="${it.value}" style="width:70px;padding:2px 4px;font:inherit;border:1px solid var(--line);border-radius:4px"></td>
+            <td><small title="example value">${esc(it.name)}</small></td>
+            <td><input type="number" step="any" data-assump-id="${esc(it.id)}" value="${it.value}" title="example value" style="width:70px;padding:2px 4px;font:inherit;border:1px solid var(--line);border-radius:4px"></td>
             <td><small class="muted">${esc(it.unit)}</small></td>
           </tr>`).join('')}
         </tbody></table>
@@ -1180,24 +1411,28 @@ export async function renderCascade(el, map, lang = 'en') {
     el.querySelector('#p-ovr-count').textContent = pinnedIds.size + excludedIds.size;
     const q = overrideFilter.trim().toLowerCase();
     const list = allCat
-      .filter(c => !q || c.name.toLowerCase().includes(q) || String(c.reach).includes(q) || c.type.includes(q))
+      .filter(c => {
+        if (!q) return true;
+        const lbl = humanPlanLabel(c).toLowerCase();
+        return lbl.includes(q) || c.name.toLowerCase().includes(q) || String(c.reach).includes(q) || actionVerb(c.type).toLowerCase().includes(q);
+      })
       .slice(0, 25);
     body.innerHTML = `
       <div class="row" style="gap:6px;margin:0 0 6px">
-        <input id="p-ovr-search" type="text" placeholder="Search lake, bottleneck or reach ID…" value="${esc(overrideFilter)}" style="flex:1;padding:4px 8px;border:1px solid var(--line);border-radius:6px;font:inherit">
-        <button id="p-ovr-clear" type="button" class="btn ghost" style="padding:3px 8px;font-size:11px">Clear all</button>
+        <input id="p-ovr-search" type="text" placeholder="${kn ? 'ಪ್ರದೇಶ, ಕೆರೆ ಅಥವಾ ಕಾಲುವೆ ಹುಡುಕಿ…' : 'Search neighbourhood, lake or drain…'}" value="${esc(overrideFilter)}" style="flex:1;padding:6px 8px;border:1px solid var(--line);border-radius:6px;font:inherit">
+        <button id="p-ovr-clear" type="button" class="btn ghost" style="padding:4px 8px;font-size:12px">${kn ? 'ತೆರವು' : 'Clear all'}</button>
       </div>
       <div style="max-height:180px;overflow:auto">
-        <table><thead><tr><th>Candidate</th><th>Cost</th><th>Override</th></tr></thead><tbody>
+        <table><thead><tr><th>${kn ? 'ಕೆಲಸ' : 'Job'}</th><th>${kn ? 'ವೆಚ್ಚ' : 'Cost'}</th><th>${kn ? 'ಆಯ್ಕೆ' : 'Override'}</th></tr></thead><tbody>
           ${list.map(c => {
             const isPin = pinnedIds.has(c.id);
             const isEx = excludedIds.has(c.id);
             return `<tr>
-              <td><small>${esc(c.name)}</small> <small class="muted">(${esc(c.type.replace('_', ' '))})</small></td>
+              <td><small>${esc(humanPlanLabel(c))}</small> <small class="muted">(${esc(actionVerb(c.type))})</small></td>
               <td>₹${fmt(c.cost, 1)}L</td>
               <td style="white-space:nowrap">
-                <button type="button" class="btn ghost p-pin-btn ${isPin ? 'active' : ''}" data-cid="${esc(c.id)}" style="padding:1px 6px;font-size:11px">${isPin ? 'Pinned' : 'Pin'}</button>
-                <button type="button" class="btn ghost p-ex-btn ${isEx ? 'active' : ''}" data-cid="${esc(c.id)}" style="padding:1px 6px;font-size:11px">${isEx ? 'Excluded' : 'Excl'}</button>
+                <button type="button" class="btn ghost p-pin-btn ${isPin ? 'active' : ''}" data-cid="${esc(c.id)}" style="padding:2px 6px;font-size:11px">${isPin ? (kn ? 'ಸೇರಿಸಿದೆ' : 'Pinned') : (kn ? 'ಸೇರಿಸಿ' : 'Pin')}</button>
+                <button type="button" class="btn ghost p-ex-btn ${isEx ? 'active' : ''}" data-cid="${esc(c.id)}" style="padding:2px 6px;font-size:11px">${isEx ? (kn ? 'ಬಿಟ್ಟಿದೆ' : 'Skipped') : (kn ? 'ಬಿಡಿ' : 'Skip')}</button>
               </td>
             </tr>`;
           }).join('')}
@@ -1250,10 +1485,14 @@ export async function renderCascade(el, map, lang = 'en') {
   const renderPlanResults = (plan, baselines, sweep) => {
     const out = el.querySelector('#p-results');
     const toggleBtn = el.querySelector('#p-map-toggle');
-    toggleBtn.textContent = planMapActive ? 'Map: After Plan' : 'Map: Baseline';
+    toggleBtn.textContent = planMapActive ? (kn ? 'ನಕ್ಷೆ: ಯೋಜನೆಯ ನಂತರ' : 'Map: After Plan') : (kn ? 'ನಕ್ಷೆ: ಮೂಲ ಸ್ಥಿತಿ' : 'Map: Baseline');
     toggleBtn.classList.toggle('active', planMapActive);
+    toggleBtn.setAttribute('aria-pressed', String(planMapActive));
 
     const optML = plan.overflowAvoidedML;
+    const baseML = plan.baselineOverflowML;
+    const pctCut = baseML > 0 ? Math.round((100 * optML) / baseML) : 0;
+    const totalCrews = Object.values(plan.constraints.crews || {}).reduce((a, b) => a + (Number(b) || 0), 0);
     const pctVsBot = baselines.bottlenecksFirstAvoidedML > 0
       ? Math.round(100 * (optML - baselines.bottlenecksFirstAvoidedML) / baselines.bottlenecksFirstAvoidedML)
       : null;
@@ -1261,10 +1500,51 @@ export async function renderCascade(el, map, lang = 'en') {
       ? Math.round(100 * (optML - baselines.randomMeanAvoidedML) / baselines.randomMeanAvoidedML)
       : null;
 
+    if (!plan.actions.length) {
+      const emptyMsg = plan.constraints.rainMm && baseML <= 0.01
+        ? (kn ? `${plan.constraints.rainMm} ಮಿಮೀ ಮಳೆಯಲ್ಲಿ ಕಾಲುವೆ ತುಂಬಿ ಹರಿಯುವುದಿಲ್ಲ.` : `At ${plan.constraints.rainMm} mm/day there is no channel overflow in the model, so no extra works are needed.`)
+        : (kn ? 'ಈ ಮಿತಿಗಳಿಗೆ ಯಾವುದೇ ಯೋಜನೆ ಹೊಂದಿಕೆಯಾಗುವುದಿಲ್ಲ. ಹೆಚ್ಚಿನ ಬಜೆಟ್ ಅಥವಾ ದಿನಗಳನ್ನು ಪ್ರಯತ್ನಿಸಿ.' : 'No plan fits these limits. Try a bigger budget or more days.');
+      out.innerHTML = `<div class="stopcard" id="p-plain-summary" style="min-height:0">
+        <b>${esc(emptyMsg)}</b>
+        ${plan.bindingConstraint?.message ? `<p class="muted" style="margin:6px 0 0">${esc(plan.bindingConstraint.message)}</p>` : ''}
+      </div>`;
+      return;
+    }
+
+    const top3Text = plan.actions.slice(0, 3).map((a, i) => `${i + 1}) ${humanPlanLabel(a)}`).join(' · ');
+    const whyPctSentence = kn
+      ? (pctCut < 15
+        ? `ಈ ಬಜೆಟ್ ತುರ್ತು ತಡೆಗಳನ್ನು ಮಾತ್ರ ತೆರವುಗೊಳಿಸುತ್ತದೆ (${plan.actions.length} ಕೆಲಸಗಳು); ಭಾರಿ ಮಳೆಯ ನೀರನ್ನು ಇನ್ನಷ್ಟು ತಗ್ಗಿಸಲು ಕೆರೆಗಳ ಪುನರುಜ್ಜೀವನ ಮತ್ತು ದೊಡ್ಡ ಬಜೆಟ್ ಅಗತ್ಯ.`
+        : `ಈ ಕೆಲಸಗಳು ${plan.schedule.makespanDays} ದಿನಗಳಲ್ಲಿ ಸುಮಾರು ${pctCut}% ಹೆಚ್ಚುವರಿ ನೀರನ್ನು ತಡೆಯುತ್ತವೆ.`)
+      : (pctCut < 15
+        ? `This budget handles ${plan.actions.length} priority jobs (${fmt(optML, 0)} ML) out of ${fmt(baseML, 0)} ML total valley overflow; cutting a larger share takes lost-lake storage or downstream widening.`
+        : `These ${plan.actions.length} jobs cut about ${pctCut}% of overflow within ${plan.schedule.makespanDays} days, leaving ${fmt(plan.afterOverflowML, 0)} ML where extra lake capacity is still needed.`);
+
+    const plainHeadline = kn
+      ? `₹${fmt(plan.totalCostLakh, 0)} ಲಕ್ಷ (ಬಜೆಟ್ ₹${fmt(plan.constraints.budgetLakh, 0)} ಲಕ್ಷದಲ್ಲಿ) ಮತ್ತು ${totalCrews} ತಂಡಗಳೊಂದಿಗೆ ${plan.schedule.makespanDays} ದಿನಗಳಲ್ಲಿ <b>${plan.actions.length} ಕೆಲಸಗಳನ್ನು</b> ಮಾಡಬಹುದು. ಇದರಿಂದ ಮಳೆನೀರು ತುಂಬುವುದು <b>${pctCut}% ಕಡಿಮೆಯಾಗುತ್ತದೆ</b> (${fmt(optML, 0)} ML ಉಳಿತಾಯ). ಮುಖ್ಯ ಲಾಭ ಬರುವುದು: ${esc(top3Text)}.`
+      : `With ₹${fmt(plan.totalCostLakh, 0)} lakh (of ₹${fmt(plan.constraints.budgetLakh, 0)} lakh) and ${totalCrews} crews, you can complete <b>${plan.actions.length} jobs in ${plan.schedule.makespanDays} days</b>. That would reduce overflow by <b>${pctCut}%</b> (${fmt(optML, 0)} ML, from ${fmt(baseML, 0)} to ${fmt(plan.afterOverflowML, 0)} ML). The biggest gains come from: ${esc(top3Text)}.`;
+
+    const warnItems = plan.downstreamWarnings.slice(0, 3);
+    const warnHtml = warnItems.length
+      ? `<div class="notice plan-headsup">
+          <b>${kn ? 'ಗಮನಿಸಿ (ಮುನ್ನೆಚ್ಚರಿಕೆ):' : 'Heads-up:'}</b>
+          <ul style="margin:4px 0 0;padding-left:18px">${warnItems.map(w => {
+            const targetPlace = reachPlace(w.reach);
+            return kn
+              ? `<li>ಮೇಲ್ಭಾಗದ ತಡೆ ತೆರವುಗೊಳಿಸಿದರೆ <b>${esc(targetPlace)}</b> ಕಡೆಗೆ +${fmt(w.increaseML, 1)} ML ನೀರು ಹೆಚ್ಚು ಬರಬಹುದು — ಅಲ್ಲಿಯೂ ಕಾಲುವೆ ಅಗಲಗೊಳಿಸುವುದನ್ನು ಪರಿಗಣಿಸಿ.</li>`
+              : `<li>Clearing upstream spots first may send more water to <b>${esc(targetPlace)}</b> (+${fmt(w.increaseML, 1)} ML). Consider widening <b>${esc(targetPlace)}</b> too.</li>`;
+          }).join('')}</ul>
+        </div>`
+      : '';
+
+    const pinWarnHtml = plan.warnings?.length
+      ? `<div class="notice">${plan.warnings.map(w => esc(w)).join('<br>')}</div>`
+      : '';
+
     const crewUtilHtml = CREW_TYPES.map(ct => {
       const u = plan.crewUtilisation[ct];
       return `<div class="crew-util">
-        <div style="display:flex;justify-content:space-between"><span><b>${esc(u.label)}</b> (${u.crews} crews)</span><span>${fmt(u.busyCrewDays, 1)} / ${fmt(u.availableCrewDays, 1)} crew-days (${u.utilisationPct}%)</span></div>
+        <div style="display:flex;justify-content:space-between"><span><b>${esc(u.label)}</b> (${u.crews})</span><span>${fmt(u.busyCrewDays, 1)} / ${fmt(u.availableCrewDays, 1)} ${kn ? 'ತಂಡ-ದಿನಗಳು' : 'crew-days'} (${u.utilisationPct}%)</span></div>
         <div class="crew-bar"><i style="width:${u.utilisationPct}%"></i></div>
       </div>`;
     }).join('');
@@ -1274,56 +1554,70 @@ export async function renderCascade(el, map, lang = 'en') {
       const leftPct = Math.min(100, (100 * a.start_day) / deadD);
       const widthPct = Math.max(4, Math.min(100 - leftPct, (100 * (a.end_day - a.start_day)) / deadD));
       return `<div class="gantt-row">
-        <span class="gantt-lbl" title="${esc(a.crew)}: ${esc(a.name)}">#${a.rank} ${esc(a.crew)}</span>
+        <span class="gantt-lbl" title="${esc(humanPlanLabel(a))}">#${a.rank} ${esc(a.crew)}</span>
         <div class="gantt-track"><div class="gantt-seg" style="left:${leftPct}%;width:${widthPct}%">D${a.start_day}–${a.end_day}</div></div>
       </div>`;
     }).join('');
 
-    const warnHtml = plan.downstreamWarnings.length
-      ? `<div class="notice" style="border-color:var(--red);background:#fdecea">
-          <b>Downstream increase warning:</b> Clearing upstream constriction pushes more water downstream before lower pinch points are widened:
-          <ul style="margin:4px 0 0;padding-left:18px">${plan.downstreamWarnings.slice(0, 4).map(w => `<li>${esc(w.actionName)} → <b>${esc(w.reachName)} (${w.reach})</b> rises by <b>+${fmt(w.increaseML, 1)} ML</b></li>`).join('')}</ul>
-        </div>`
-      : '';
-
-    const pinWarnHtml = plan.warnings?.length
-      ? `<div class="notice">${plan.warnings.map(w => esc(w)).join('<br>')}</div>`
-      : '';
+    const renderActionRow = (a, cls) => `<tr class="click ${cls}" data-lat="${a.lat}" data-lon="${a.lon}">
+      <td><b>${a.rank}</b></td>
+      <td>${esc(humanPlanLabel(a))}<br><small class="muted">${esc(actionVerb(a.type))}${a.downstream_increase_ML > 0 ? ` · ${kn ? 'ಕೆಳಗೆ' : 'shifts'} +${fmt(a.downstream_increase_ML, 1)} ML` : ''}</small></td>
+      <td><small>${esc(a.crew)}</small></td>
+      <td><small>${kn ? 'ದಿನ' : 'Day'} ${a.start_day}–${a.end_day}</small></td>
+      <td>₹${fmt(a.cost, 1)}L</td>
+      <td class="ok">−${fmt(a.overflow_avoided_ML, 1)} ML</td>
+      <td class="no-print"><button type="button" class="btn ghost p-excl-action" data-cid="${esc(a.id)}" style="padding:2px 8px;min-height:36px;font-size:12px" title="${kn ? 'ಈ ಕೆಲಸ ಬಿಟ್ಟು ಮತ್ತೆ ಯೋಜಿಸಿ' : 'Skip job & replan'}">×</button></td>
+    </tr>`;
 
     out.innerHTML = `
-      <div class="kpis">
-        <div class="kpi"><b>${fmt(plan.baselineOverflowML, 0)} → ${fmt(plan.afterOverflowML, 0)} ML</b><span>total overflow (${fmt(optML, 1)} ML avoided)</span></div>
-        <div class="kpi"><b>₹${fmt(plan.totalCostLakh, 1)} / ₹${fmt(plan.constraints.budgetLakh, 0)} L</b><span>budget used (${plan.budgetUtilisationPct}%) · makespan ${plan.schedule.makespanDays}d</span></div>
+      <div class="stopcard" id="p-plain-summary" style="min-height:0">
+        <p style="margin:0 0 6px;font-size:.98rem">${plainHeadline}</p>
+        <p class="muted" style="margin:0">${esc(whyPctSentence)}</p>
       </div>
-      <div class="notice"><b>Binding constraint:</b> ${esc(plan.bindingConstraint.message)}</div>
+      <div class="kpis">
+        <div class="kpi"><b>${fmt(optML, 1)} ML (${pctCut}%)</b><span>${kn ? 'ನೀರು ತುಂಬುವಿಕೆ ತಡೆದಿದ್ದು' : `overflow cut (${fmt(baseML, 0)} → ${fmt(plan.afterOverflowML, 0)} ML)`}</span></div>
+        <div class="kpi"><b>₹${fmt(plan.totalCostLakh, 1)} / ₹${fmt(plan.constraints.budgetLakh, 0)} L</b><span>${plan.actions.length} ${kn ? 'ಕೆಲಸಗಳು' : 'jobs'} · ${plan.schedule.makespanDays} ${kn ? 'ದಿನ' : 'days'}</span></div>
+      </div>
+      ${plan.bindingConstraint?.message ? `<div class="notice"><b>${kn ? 'ಮಿತಿ:' : 'Why the plan stops here:'}</b> ${esc(plan.bindingConstraint.message)}</div>` : ''}
       ${warnHtml}
       ${pinWarnHtml}
-      <div class="stopcard" style="min-height:0;padding:8px 10px">
-        <b>Plan vs simple baselines:</b> Optimiser avoids <b>${fmt(optML, 1)} ML</b> vs
-        "Most bottlenecks first" (<b>${fmt(baselines.bottlenecksFirstAvoidedML, 1)} ML</b>${pctVsBot != null ? `, <b>${pctVsBot >= 0 ? '+' : ''}${pctVsBot}%</b>` : ''}) and
-        avg of ${baselines.randomRuns} random feasible plans (seed ${baselines.seed}: <b>${fmt(baselines.randomMeanAvoidedML, 1)} ML</b>${pctVsRand != null ? `, <b>${pctVsRand >= 0 ? '+' : ''}${pctVsRand}%</b>` : ''}).
-      </div>
-      <h4>Selected Plan Actions (${plan.actions.length})</h4>
-      ${plan.actions.length ? `<div style="max-height:220px;overflow:auto">
-        <table><thead><tr><th>#</th><th>Intervention</th><th>Crew</th><th>Window</th><th>Cost</th><th>Avoided</th><th class="no-print">Edit</th></tr></thead><tbody>
-          ${plan.actions.map(a => `<tr class="click p-action-row" data-lat="${a.lat}" data-lon="${a.lon}">
-            <td><b>${a.rank}</b></td>
-            <td>${esc(a.name)}<br><small class="muted">${esc(a.type)} · Reach ${a.reach}${a.downstream_increase_ML > 0 ? ` · <span class="bad">downstream +${fmt(a.downstream_increase_ML, 1)} ML</span>` : ''}</small></td>
-            <td><small>${esc(a.crew)}</small></td>
-            <td><small>D${a.start_day}–${a.end_day}</small></td>
-            <td>₹${fmt(a.cost, 1)}L</td>
-            <td class="ok">−${fmt(a.overflow_avoided_ML, 1)} ML</td>
-            <td class="no-print"><button type="button" class="btn ghost p-excl-action" data-cid="${esc(a.id)}" style="padding:1px 6px;font-size:11px" title="Exclude and re-plan">×</button></td>
-          </tr>`).join('')}
+      <h4>${kn ? `ಪ್ರಮುಖ ${Math.min(5, plan.actions.length)} ಕೆಲಸಗಳು (ಒಟ್ಟು ${plan.actions.length})` : `Top ${Math.min(5, plan.actions.length)} priority jobs (of ${plan.actions.length})`}</h4>
+      <div style="overflow-x:auto">
+        <table><thead><tr><th>#</th><th>${kn ? 'ಕೆಲಸ' : 'Job'}</th><th>${kn ? 'ತಂಡ' : 'Crew'}</th><th>${kn ? 'ಅವಧಿ' : 'Days'}</th><th>${kn ? 'ವೆಚ್ಚ' : 'Cost'}</th><th>${kn ? 'ಉಳಿತಾಯ' : 'Water saved'}</th><th class="no-print">${kn ? 'ಬಿಡಿ' : 'Skip'}</th></tr></thead><tbody>
+          ${plan.actions.slice(0, 5).map(a => renderActionRow(a, 'p-action-row p-top-job')).join('')}
         </tbody></table>
-      </div>` : '<p class="muted">No actions fit the current constraints.</p>'}
-      <h4>Crew Utilisation &amp; Schedule (0–${deadD} days)</h4>
-      ${crewUtilHtml}
-      ${schedRowsHtml ? `<div style="margin:6px 0">${schedRowsHtml}${plan.actions.length > 14 ? `<small class="muted">Showing first 14 of ${plan.actions.length} scheduled tasks</small>` : ''}</div>` : ''}
-      <h4>Budget Sweep (0 to ₹${fmt(plan.constraints.budgetLakh * 2, 0)} lakh)</h4>
-      <div class="chartbox" style="height:170px"><canvas id="p-sweep-chart"></canvas></div>`;
+      </div>
+      <details id="p-full-details" style="margin-top:8px">
+        <summary>${kn ? `ಪೂರ್ಣ ವೇಳಾಪಟ್ಟಿ, ತಂಡಗಳ ಬಳಕೆ ಮತ್ತು ಬಜೆಟ್ ಚಾರ್ಟ್ ನೋಡಿ (${plan.actions.length} ಕೆಲಸಗಳು)` : `See the full schedule (${plan.actions.length} jobs, crew use &amp; budget sweep)`}</summary>
+        <div>
+          <div class="stopcard" style="min-height:0;padding:8px 10px;margin:8px 0">
+            <b>Plan vs simple baselines:</b> Optimiser avoids <b>${fmt(optML, 1)} ML</b> vs
+            "Most bottlenecks first" (<b>${fmt(baselines.bottlenecksFirstAvoidedML, 1)} ML</b>${pctVsBot != null ? `, <b>${pctVsBot >= 0 ? '+' : ''}${pctVsBot}%</b>` : ''}) and
+            avg of ${baselines.randomRuns} random feasible plans (seed ${baselines.seed}: <b>${fmt(baselines.randomMeanAvoidedML, 1)} ML</b>${pctVsRand != null ? `, <b>${pctVsRand >= 0 ? '+' : ''}${pctVsRand}%</b>` : ''}).
+          </div>
+          <div style="max-height:240px;overflow:auto">
+            <table><thead><tr><th>#</th><th>${kn ? 'ಕೆಲಸ' : 'Job'}</th><th>${kn ? 'ತಂಡ' : 'Crew'}</th><th>${kn ? 'ಅವಧಿ' : 'Days'}</th><th>${kn ? 'ವೆಚ್ಚ' : 'Cost'}</th><th>${kn ? 'ಉಳಿತಾಯ' : 'Saved'}</th><th class="no-print">${kn ? 'ಬಿಡಿ' : 'Skip'}</th></tr></thead><tbody>
+              ${plan.actions.map(a => renderActionRow(a, 'p-full-row')).join('')}
+            </tbody></table>
+          </div>
+          <h4>Crew Utilisation &amp; Schedule (0–${deadD} days)</h4>
+          ${crewUtilHtml}
+          ${schedRowsHtml ? `<div style="margin:6px 0">${schedRowsHtml}${plan.actions.length > 14 ? `<small class="muted">Showing first 14 of ${plan.actions.length} scheduled jobs</small>` : ''}</div>` : ''}
+          <h4>Budget Sweep (0 to ₹${fmt(plan.constraints.budgetLakh * 2, 0)} lakh)</h4>
+          <div class="chartbox" style="height:170px"><canvas id="p-sweep-chart"></canvas></div>
+        </div>
+      </details>
+      <details id="p-tech-details" class="tech-details" style="margin-top:6px">
+        <summary>${kn ? 'ತಾಂತ್ರಿಕ ವಿವರಗಳು (Reach ID ಮತ್ತು ಕೋಡ್‌ಗಳು)' : 'Technical details (reach IDs, intervention codes &amp; schedule math)'}</summary>
+        <div class="muted" style="padding-top:6px">
+          ${plan.bindingConstraint?.technicalDetail ? `<p style="margin:0 0 6px">${esc(plan.bindingConstraint.technicalDetail)}</p>` : ''}
+          <ul style="margin:0;padding-left:18px">
+            ${plan.actions.slice(0, 10).map(a => `<li><code>${esc(a.type)}</code> · Reach ${a.reach} · ${esc(a.name)} (D${a.start_day}–${a.end_day})</li>`).join('')}
+          </ul>
+        </div>
+      </details>`;
 
-    out.querySelectorAll('.p-action-row').forEach(tr => {
+    out.querySelectorAll('.p-action-row, .p-full-row').forEach(tr => {
       tr.onclick = () => map.flyTo({ center: [+tr.dataset.lon, +tr.dataset.lat], zoom: 14, duration: reduceMotion() ? 0 : 700 });
     });
     out.querySelectorAll('.p-excl-action').forEach(btn => {
@@ -1359,24 +1653,37 @@ export async function renderCascade(el, map, lang = 'en') {
           plugins: { legend: { display: false }, tooltip: { callbacks: { label: x => `${fmt(x.raw, 1)} ML avoided` } } },
         },
       }));
+      out.querySelector('#p-full-details')?.addEventListener('toggle', e => {
+        if (e.currentTarget.open) sweepChart?.resize();
+      });
     }
   };
 
   let lastBaselines = null;
   let lastSweep = null;
   const runPlan = ({ activateMap = false } = {}) => {
+    const out = el.querySelector('#p-results');
     if (!interventionsData?.candidates?.length) {
-      el.querySelector('#p-results').innerHTML = '<div class="notice">No interventions catalogue found. Run <code>python pipeline/build_vrishabhavati.py</code>.</div>';
+      out.innerHTML = `<div class="notice">${kn ? 'ಯೋಜನಾ ದತ್ತಾಂಶ ಕಂಡುಬಂದಿಲ್ಲ.' : 'No interventions catalogue found.'}</div>`;
       return;
     }
-    if (activateMap) planMapActive = true;
-    const constraints = readConstraints();
-    const cat = buildInterventionCatalogue(interventionsData, assumptionsState);
-    lastPlan = optimisePlan(casc, graph, cat, assumptionsState, constraints);
-    lastBaselines = runBaselines(casc, graph, cat, assumptionsState, constraints, { randomRuns: 200, seed: 42 });
-    lastSweep = runBudgetSweep(casc, graph, cat, assumptionsState, constraints, 10);
-    renderPlanResults(lastPlan, lastBaselines, lastSweep);
-    if (planMapActive) paintMapFromSim(lastPlan.afterSim);
+    if (out) out.innerHTML = `<div class="notice" id="p-loading-msg">${kn ? 'ಉತ್ತಮ ಯೋಜನೆಯನ್ನು ಲೆಕ್ಕಹಾಕಲಾಗುತ್ತಿದೆ…' : 'Working out the best plan...'}</div>`;
+    try {
+      if (activateMap) planMapActive = true;
+      const constraints = readConstraints();
+      const cat = buildInterventionCatalogue(interventionsData, assumptionsState);
+      lastPlan = optimisePlan(casc, graph, cat, assumptionsState, constraints);
+      lastBaselines = runBaselines(casc, graph, cat, assumptionsState, constraints, { randomRuns: 200, seed: 42 });
+      lastSweep = runBudgetSweep(casc, graph, cat, assumptionsState, constraints, 10);
+      renderPlanResults(lastPlan, lastBaselines, lastSweep);
+      if (planMapActive) paintMapFromSim(lastPlan.afterSim);
+    } catch (err) {
+      console.error('Plan generation error:', err);
+      if (out) {
+        out.innerHTML = `<div class="notice">${kn ? 'ಯೋಜನೆ ತಯಾರಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.' : 'Could not compute the plan just now.'} <button type="button" id="p-retry-btn" class="btn ghost">${kn ? 'ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ' : 'Retry'}</button></div>`;
+        out.querySelector('#p-retry-btn')?.addEventListener('click', () => runPlan({ activateMap }));
+      }
+    }
   };
 
   const run = () => {
@@ -1548,9 +1855,13 @@ export async function renderCascade(el, map, lang = 'en') {
     if (forecastMeta) {
       const fBox = el.querySelector('#c-forecast-box');
       if (forecastMeta.error) {
-        fBox.innerHTML = `<div class="notice">${kn
-          ? `ಹವಾಮಾನ ಮುನ್ಸೂಚನೆ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ (${esc(forecastMeta.error)}). ನೀವು ಆಯ್ಕೆ ಮಾಡಿದ ${sliderRain} ಮಿಮೀ/ದಿನ ಬಳಸಲಾಗುತ್ತಿದೆ.`
-          : `Weather forecast unavailable right now (${esc(forecastMeta.error)}). Using your selected rainfall (${sliderRain} mm/day).`}</div>`;
+        fBox.innerHTML = `<div class="notice">
+          ${kn
+            ? `ಹವಾಮಾನ ಮುನ್ಸೂಚನೆ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ (${esc(forecastMeta.error)}). ನೀವು ಆಯ್ಕೆ ಮಾಡಿದ ${sliderRain} ಮಿಮೀ/ದಿನ ಬಳಸಲಾಗುತ್ತಿದೆ.`
+            : `Weather forecast unavailable right now (${esc(forecastMeta.error)}). Keeping your selected rainfall (${sliderRain} mm/day).`}
+          <button type="button" id="c-forecast-retry" class="btn ghost" style="margin-left:6px;padding:4px 10px;min-height:36px">${kn ? 'ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ' : 'Retry forecast'}</button>
+        </div>`;
+        fBox.querySelector('#c-forecast-retry')?.addEventListener('click', () => el.querySelector('#c-forecast-btn')?.click());
       } else {
         const times = forecastMeta.daily.time || [];
         const sums = forecastMeta.daily.precipitation_sum || [];
@@ -1568,8 +1879,15 @@ export async function renderCascade(el, map, lang = 'en') {
   renderAssumptionsEditor();
   renderOverridesEditor();
 
+  let sliderTimer = null;
+  const runDebounced = () => {
+    clearTimeout(sliderTimer);
+    sliderTimer = setTimeout(() => { run(); runPlan({ activateMap: false }); }, 150);
+  };
+
   el.querySelectorAll('.preset-btn').forEach(btn => {
     btn.onclick = () => {
+      clearTimeout(sliderTimer);
       forecastRainMm = null;
       el.querySelector('#c-manual-btn').hidden = true;
       el.querySelector('#c-rain').value = btn.dataset.mm;
@@ -1579,6 +1897,7 @@ export async function renderCascade(el, map, lang = 'en') {
   });
 
   el.querySelector('#c-forecast-btn').onclick = async () => {
+    clearTimeout(sliderTimer);
     const btn = el.querySelector('#c-forecast-btn');
     btn.disabled = true;
     btn.textContent = kn ? 'ಹವಾಮಾನ ತರಲಾಗುತ್ತಿದೆ…' : 'Checking forecast…';
@@ -1588,6 +1907,7 @@ export async function renderCascade(el, map, lang = 'en') {
       forecastRainMm = Number(res.maxTomorrowMm ?? res.daily?.precipitation_sum?.[1] ?? 0);
       el.querySelector('#c-manual-btn').hidden = false;
     } catch (err) {
+      console.warn('Forecast fetch failed:', err);
       forecastRainMm = null;
       forecastMeta = { error: err?.message || 'offline' };
     } finally {
@@ -1598,6 +1918,7 @@ export async function renderCascade(el, map, lang = 'en') {
     }
   };
   el.querySelector('#c-manual-btn').onclick = () => {
+    clearTimeout(sliderTimer);
     forecastRainMm = null;
     forecastMeta = null;
     el.querySelector('#c-forecast-box').innerHTML = '';
@@ -1608,13 +1929,17 @@ export async function renderCascade(el, map, lang = 'en') {
   el.querySelector('#c-rain').oninput = () => {
     forecastRainMm = null;
     el.querySelector('#c-manual-btn').hidden = true;
-    run();
-    runPlan({ activateMap: false });
+    el.querySelector('#c-rain-val').textContent = el.querySelector('#c-rain').value;
+    runDebounced();
   };
-  el.querySelector('#c-depth').oninput = () => { run(); runPlan({ activateMap: false }); };
-  el.querySelector('#c-block').onchange = () => { run(); runPlan({ activateMap: false }); };
+  el.querySelector('#c-depth').oninput = () => {
+    el.querySelector('#c-depth-val').textContent = (+el.querySelector('#c-depth').value).toFixed(1);
+    runDebounced();
+  };
+  el.querySelector('#c-block').onchange = () => { clearTimeout(sliderTimer); run(); runPlan({ activateMap: false }); };
   el.querySelectorAll('.sensor-btn').forEach(btn => {
     btn.onclick = () => {
+      clearTimeout(sliderTimer);
       el.querySelector('#c-block').value = btn.dataset.reach || '';
       el.querySelectorAll('.sensor-btn').forEach(b => b.classList.toggle('active', b === btn && !!btn.dataset.reach));
       run();
@@ -1622,7 +1947,7 @@ export async function renderCascade(el, map, lang = 'en') {
     };
   });
 
-  el.querySelector('#p-run-btn').onclick = () => runPlan({ activateMap: true });
+  el.querySelector('#p-run-btn').onclick = () => { clearTimeout(sliderTimer); run(); runPlan({ activateMap: true }); };
   el.querySelector('#p-ai-btn').onclick = async () => {
     const aiBtn = el.querySelector('#p-ai-btn');
     const aiBox = el.querySelector('#p-ai-box');
@@ -1632,6 +1957,10 @@ export async function renderCascade(el, map, lang = 'en') {
     const rainMm = forecastRainMm != null ? forecastRainMm : sliderRain;
     const depthM = +el.querySelector('#c-depth').value;
     const blockId = +el.querySelector('#c-block').value || null;
+    const humanPlan = lastPlan ? {
+      ...lastPlan,
+      actions: (lastPlan.actions || []).map(a => ({ ...a, name: humanPlanLabel(a) })),
+    } : null;
     const ctx = buildAuthorityContext({
       rainMm,
       depthM,
@@ -1639,7 +1968,7 @@ export async function renderCascade(el, map, lang = 'en') {
       forecastMeta,
       sim: planMapActive && lastPlan ? lastPlan.afterSim : lastSim,
       nodes: casc.nodes,
-      plan: lastPlan,
+      plan: humanPlan,
       ranked: lastRanked,
       encroachShareByReach,
       labelFn: stretchLabel,
@@ -1655,11 +1984,14 @@ export async function renderCascade(el, map, lang = 'en') {
       aiBtn.disabled = false;
     }
     const items = res?.advice?.items || [];
+    const provTag = res.provider === 'openai' ? 'OpenAI' : res.provider === 'offline' ? (kn ? 'ಆಫ್‌ಲೈನ್' : 'offline') : 'Gemini';
+    const isFallback = res.source === 'fallback' || res.provider === 'offline';
     aiBox.innerHTML = `
       <div class="notice" style="margin:6px 0">
-        ${res.source === 'fallback'
-          ? `<b>${esc(res.banner)}</b>${errMsg ? ` <small class="muted">(${esc(errMsg)})</small>` : ''}<br>`
-          : `<b>${kn ? 'Gemini AI ಸಲಹೆ' : 'AI advisor'}</b> <small class="muted">(${esc(res.model || '')})</small><br>`}
+        ${isFallback
+          ? `<b>${esc(res.banner || (kn ? 'ಟೆಂಪ್ಲೇಟ್ ಸಲಹೆ (AI ಲಭ್ಯವಿಲ್ಲ)' : 'Template advice (AI unavailable)'))}</b> <small class="muted">(${esc(provTag)})</small>${errMsg ? ` <small class="muted">(${esc(errMsg)})</small>` : ''}<br>
+             <span class="muted">${kn ? 'AI ಸಹಾಯಕ ಈಗ ಆಫ್‌ಲೈನ್ ಆಗಿದೆ. ಬದಲಿಗೆ ಸಾಮಾನ್ಯ ಸಲಹೆ ಇಲ್ಲಿದೆ.' : 'The AI helper is offline right now. Here is general advice instead.'}</span><br>`
+          : `<b>${kn ? 'AI ಸಲಹೆ' : 'AI advisor'}</b> <small class="muted">(${esc(provTag)}${res.model ? ` · ${esc(res.model)}` : ''})</small><br>`}
         <span>${kn ? 'ನಮ್ಮ ಮಾದರಿ ಮತ್ತು ದತ್ತಾಂಶದಿಂದ AI-ರಚಿತವಾಗಿದೆ. ಕ್ರಮ ಕೈಗೊಳ್ಳುವ ಮೊದಲು ಪರಿಶೀಲಿಸಿ.' : 'AI-generated from our model and data. Check before acting.'}</span>
       </div>
       ${res?.advice?.summary_line ? `<p class="muted" style="margin:4px 0">${esc(res.advice.summary_line)}</p>` : ''}
@@ -1804,11 +2136,14 @@ export async function renderReport(el, { map, loaded, lang = 'en' } = {}) {
 
     const adv = res.advice || {};
     const steps = Array.isArray(adv.escalation_steps) ? adv.escalation_steps : [];
+    const provTag = res.provider === 'openai' ? 'OpenAI' : res.provider === 'offline' ? (kn ? 'ಆಫ್‌ಲೈನ್' : 'offline') : 'Gemini';
+    const isFallback = res.source === 'fallback' || res.provider === 'offline';
     out.innerHTML = `
       <div class="notice" style="margin:8px 0">
-        ${res.source === 'fallback'
-          ? `<b>${esc(res.banner)}</b>${errMsg ? ` <small class="muted">(${esc(errMsg)})</small>` : ''}<br>`
-          : `<b>${kn ? 'Gemini AI ಸಲಹೆ' : 'AI advisor'}</b> <small class="muted">(${esc(res.model || '')})</small><br>`}
+        ${isFallback
+          ? `<b>${esc(res.banner || (kn ? 'ಟೆಂಪ್ಲೇಟ್ ಸಲಹೆ (AI ಲಭ್ಯವಿಲ್ಲ)' : 'Template advice (AI unavailable)'))}</b> <small class="muted">(${esc(provTag)})</small>${errMsg ? ` <small class="muted">(${esc(errMsg)})</small>` : ''}<br>
+             <span class="muted">${kn ? 'AI ಸಹಾಯಕ ಈಗ ಆಫ್‌ಲೈನ್ ಆಗಿದೆ. ಬದಲಿಗೆ ಸಾಮಾನ್ಯ ಸಲಹೆ ಇಲ್ಲಿದೆ.' : 'The AI helper is offline right now. Here is general advice instead.'}</span><br>`
+          : `<b>${kn ? 'AI ಸಲಹೆ' : 'AI advisor'}</b> <small class="muted">(${esc(provTag)}${res.model ? ` · ${esc(res.model)}` : ''})</small><br>`}
         <span>${kn ? 'ನಮ್ಮ ಮಾದರಿ ಮತ್ತು ದತ್ತಾಂಶದಿಂದ AI-ರಚಿತವಾಗಿದೆ. ಕ್ರಮ ಕೈಗೊಳ್ಳುವ ಮೊದಲು ಪರಿಶೀಲಿಸಿ.' : 'AI-generated from our model and data. Check before acting.'}</span>
       </div>
       <div class="stopcard" style="min-height:0;padding:8px 10px">

@@ -172,7 +172,7 @@ export function schedulePlan(selectedItems, byId, constraints) {
         : (slots[bestIdx] > (it.lead_time_days || 0) ? 'crews' : 'deadline');
       unscheduled.push({
         id: it.id,
-        reason: `Finishes day ${endDay} > ${deadlineDays}-day deadline`,
+        reason: `Would finish on day ${endDay} (after the ${deadlineDays}-day deadline)`,
         neededDay: endDay,
         limitType,
       });
@@ -281,6 +281,7 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
   }
 
   let topBlockedCandidate = null;
+  let lastBlockedCounts = { budget: 0, crews: 0, lead_time: 0, deadline: 0 };
   let stepLimit = 120;
 
   while (stepLimit-- > 0) {
@@ -337,11 +338,15 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
     candidatesScored.sort((a, b) => b.scorePerLakh - a.scorePerLakh);
 
     let picked = null;
+    const stepBlocked = { budget: 0, crews: 0, lead_time: 0, deadline: 0 };
     for (const cand of candidatesScored) {
       if (cand.bCost > remBudget + 1e-6) {
+        stepBlocked.budget++;
         if (!topBlockedCandidate) {
           topBlockedCandidate = {
             name: cand.item.name,
+            reach: cand.item.reach,
+            type: cand.item.type,
             reason: 'budget',
             shortfallLakh: round2(cand.bCost - remBudget),
             potentialML: round1(cand.ovSavedML),
@@ -351,11 +356,16 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
       }
       const trialSched = schedulePlan([...selected, ...cand.bundle], byId, constraints);
       if (!trialSched.feasible) {
+        const u = trialSched.unscheduled[0];
+        const lt = u?.limitType || 'deadline';
+        stepBlocked[lt] = (stepBlocked[lt] || 0) + 1;
         if (!topBlockedCandidate) {
-          const u = trialSched.unscheduled[0];
           topBlockedCandidate = {
             name: cand.item.name,
-            reason: u?.limitType || 'deadline',
+            reach: cand.item.reach,
+            type: cand.item.type,
+            reason: lt,
+            neededDay: u?.neededDay || null,
             detail: u?.reason || 'schedule limit',
             potentialML: round1(cand.ovSavedML),
           };
@@ -366,7 +376,10 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
       break;
     }
 
-    if (!picked) break;
+    if (!picked) {
+      lastBlockedCounts = stepBlocked;
+      break;
+    }
 
     for (const x of picked.cand.bundle) {
       selected.push(x);
@@ -445,44 +458,62 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
     }
   }
 
-  // Plain-language binding constraint message
+  // Plain-language binding constraint message (non-contradictory; raw details kept separate)
+  const blockedTotal = Object.values(lastBlockedCounts).reduce((a, b) => a + b, 0);
+  const jobWord = n => (n === 1 ? 'job' : 'jobs');
   let bindingConstraint = {
     factor: 'none',
+    blockedCount: 0,
+    technicalDetail: '',
     message: actions.length
-      ? 'All helpful interventions under current limits are scheduled.'
-      : 'No overflow-reducing action fits the current rainfall, budget, crew, or deadline constraints.',
+      ? 'All helpful jobs under current limits fit inside your schedule.'
+      : 'No overflow-reducing job fits the current rainfall, budget, crew, or deadline limits.',
   };
   if (baselineOverflowML <= 0.01) {
     bindingConstraint = {
       factor: 'rainfall',
-      message: `No channel overflow occurs at ${constraints.rainMm} mm/day under open capacity assumptions.`,
+      blockedCount: 0,
+      technicalDetail: '',
+      message: `No channel overflow occurs at ${constraints.rainMm} mm/day under current capacity assumptions.`,
     };
   } else if (topBlockedCandidate) {
-    if (topBlockedCandidate.reason === 'budget') {
+    const rsn = topBlockedCandidate.reason;
+    const cnt = Math.max(1, lastBlockedCounts[rsn] || blockedTotal || 1);
+    if (rsn === 'budget') {
       bindingConstraint = {
         factor: 'budget',
-        message: `Budget limit reached (₹${round1(spentCost)} of ₹${constraints.budgetLakh} lakh spent). Adding ₹${topBlockedCandidate.shortfallLakh} lakh more unlocks "${topBlockedCandidate.name}" (+${topBlockedCandidate.potentialML} ML avoided).`,
+        blockedCount: cnt,
+        technicalDetail: `${topBlockedCandidate.name} needs ₹${topBlockedCandidate.shortfallLakh} lakh more (+${topBlockedCandidate.potentialML} ML avoided).`,
+        message: `Budget limit reached (₹${round1(spentCost)} of ₹${constraints.budgetLakh} lakh used). Adding ₹${topBlockedCandidate.shortfallLakh} lakh more unlocks another job.`,
       };
-    } else if (topBlockedCandidate.reason === 'crews') {
+    } else if (rsn === 'crews') {
       bindingConstraint = {
         factor: 'crews',
-        message: `Crew capacity full before day ${constraints.deadlineDays}: "${topBlockedCandidate.name}" (${topBlockedCandidate.detail}) waited for an available crew.`,
+        blockedCount: cnt,
+        technicalDetail: `Next candidate (${topBlockedCandidate.name}) ${topBlockedCandidate.detail} (+${topBlockedCandidate.potentialML} ML).`,
+        message: `Not enough crews to finish everything in ${constraints.deadlineDays} days. ${cnt} additional ${jobWord(cnt)} would finish after the deadline.`,
       };
-    } else if (topBlockedCandidate.reason === 'lead_time') {
+    } else if (rsn === 'lead_time') {
       bindingConstraint = {
         factor: 'lead_time',
-        message: `Lead-time limit before monsoon (${constraints.deadlineDays} days): "${topBlockedCandidate.name}" (${topBlockedCandidate.detail}) needs a longer notice/tendering window.`,
+        blockedCount: cnt,
+        technicalDetail: `${topBlockedCandidate.name}: ${topBlockedCandidate.detail}.`,
+        message: `Start notice / preparation time exceeds the ${constraints.deadlineDays}-day deadline for ${cnt} additional ${jobWord(cnt)}.`,
       };
     } else {
       bindingConstraint = {
         factor: 'deadline',
-        message: `Deadline (${constraints.deadlineDays} days) stopped "${topBlockedCandidate.name}" (${topBlockedCandidate.detail}).`,
+        blockedCount: cnt,
+        technicalDetail: `${topBlockedCandidate.name}: ${topBlockedCandidate.detail}.`,
+        message: `Not enough days before the ${constraints.deadlineDays}-day deadline. ${cnt} additional ${jobWord(cnt)} would finish after the deadline.`,
       };
     }
-  } else if (spentCost >= constraints.budgetLakh * 0.95) {
+  } else if (spentCost >= constraints.budgetLakh * 0.95 && constraints.budgetLakh > 0) {
     bindingConstraint = {
       factor: 'budget',
-      message: `Budget is effectively exhausted (₹${round1(spentCost)} / ₹${constraints.budgetLakh} lakh used).`,
+      blockedCount: 0,
+      technicalDetail: '',
+      message: `Budget is nearly full (₹${round1(spentCost)} of ₹${constraints.budgetLakh} lakh used).`,
     };
   }
 

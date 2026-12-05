@@ -1,7 +1,15 @@
-// Grounded context builder, deterministic work_type classifier, and proxy client for the Gemini AI advisor.
+// Grounded context builder, deterministic work_type classifier, and proxy client for the JalaDrishti AI advisor.
 // Zero API keys or secret strings live anywhere in this file or under web/.
+import { buildOfflineFallback, FALLBACK_BANNER } from './advisor_fallback.js';
 
 export const MAX_CONTEXT_BYTES = 6000;
+export const MAX_CHAT_HISTORY = 6;
+
+let staticHostOffline = false;
+
+export function resetAdvisorTransportCache() {
+  staticHostOffline = false;
+}
 
 export function classifyWorkType(pt = {}) {
   if ((pt.encroached_edge_share ?? 0) > 0.3 || pt.type === 'encroachment_removal') {
@@ -34,6 +42,9 @@ export function fitContextUnderBudget(ctx, maxBytes = MAX_CONTEXT_BYTES) {
     while (clone.problem_points.length > 1 && size(clone) > maxBytes) {
       clone.problem_points.pop();
     }
+  }
+  if (Array.isArray(clone.reasons) && clone.reasons.length > 2 && size(clone) > maxBytes) {
+    clone.reasons = clone.reasons.slice(0, 2);
   }
   if (clone.description && clone.description.length > 120 && size(clone) > maxBytes) {
     clone.description = clone.description.slice(0, 120);
@@ -97,7 +108,6 @@ export function buildAuthorityContext({
   const points = [];
   const seenKeys = new Set();
 
-  // Prefer active Plan actions first (gives concrete overflow_avoided_ML & side effects)
   for (const a of (plan?.actions || []).slice(0, 4)) {
     const key = `${a.type}:${a.reach}`;
     if (seenKeys.has(key)) continue;
@@ -112,7 +122,6 @@ export function buildAuthorityContext({
     }));
   }
 
-  // Fill up to 5 points with top Fix-first candidates or highest-overflow reaches
   if (points.length < 4 && ranked?.length) {
     for (const r of ranked.slice(0, 4)) {
       const t = r.kind === 'restore' ? 'lake_restoration' : r.kind === 'clear' ? 'bottleneck_clearing' : null;
@@ -206,27 +215,98 @@ export function buildCitizenContext({
   return fitContextUnderBudget(ctx);
 }
 
+// Strict resident chat context: NEVER sends GPS lat/lon or personal data.
+export function buildChatContext({
+  wardName = 'Vrishabhavati valley',
+  riskTier = 'med',
+  riskScore = null,
+  reasons = [],
+  complaints = null,
+  isOutside = false,
+  directoryEntries = [],
+} = {}) {
+  const ctx = {
+    ward_name: String(wardName || 'Vrishabhavati valley'),
+    is_outside: Boolean(isOutside),
+    risk_tier: String(riskTier || 'med'),
+    risk_score: riskScore != null && Number.isFinite(Number(riskScore)) ? Number(riskScore) : null,
+    reasons: (Array.isArray(reasons) ? reasons : []).slice(0, 4).map(r => String(r).slice(0, 220)),
+    complaints_2025: complaints != null && Number.isFinite(Number(complaints)) ? Number(complaints) : null,
+    escalation_directory: (directoryEntries || []).map(e => ({
+      id: e.id,
+      name: e.name,
+      channel: e.channel,
+      number: e.number,
+      last_verified: e.last_verified ?? null,
+    })),
+  };
+  return fitContextUnderBudget(ctx);
+}
+
+function defaultEndpoints(kind = 'advise') {
+  const fnPath = `/.netlify/functions/${kind}`;
+  if (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+    const localPortUrl = `${window.location.protocol}//${window.location.hostname}:8788/${kind}`;
+    return window.location.port === '8788' ? [`/${kind}`, fnPath] : [fnPath, localPortUrl];
+  }
+  return [fnPath];
+}
+
+export async function fetchHealth({ timeoutMs = 2500 } = {}) {
+  const endpoints = defaultEndpoints('health');
+  for (let i = 0; i < endpoints.length; i++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const resp = await fetch(endpoints[i], { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (resp.status === 404 && i < endpoints.length - 1) continue;
+      if (!resp.ok) return null;
+      const data = await resp.json().catch(() => null);
+      if (data && data.ok) return data;
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
 export async function requestAdvice({
   mode,
   context,
   question = '',
+  history = [],
   language = 'en',
   endpointOverride = null,
   timeoutMs = 15000,
+  signal = null,
+  forceRetry = false,
 } = {}) {
-  const endpoints = endpointOverride
-    ? [endpointOverride]
-    : (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-      ? ['/.netlify/functions/advise', `${window.location.protocol}//${window.location.hostname}:8788/advise`]
-      : ['/.netlify/functions/advise']);
+  if (staticHostOffline && !forceRetry && !endpointOverride) {
+    return {
+      ...buildOfflineFallback({ mode, context, question, language }),
+      staticOfflineNotice: true,
+    };
+  }
 
-  const body = JSON.stringify({ mode, context, question, language });
+  const endpoints = endpointOverride ? [endpointOverride] : defaultEndpoints('advise');
+  const trimmedHistory = Array.isArray(history) ? history.slice(-MAX_CHAT_HISTORY) : [];
+  const body = JSON.stringify({ mode, context, question, history: trimmedHistory, language });
   let lastErr = null;
+  let allMissingOrUnreachable = true;
 
   for (let i = 0; i < endpoints.length; i++) {
+    if (signal?.aborted) {
+      const abortErr = new Error('Request cancelled');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     const url = endpoints[i];
     const ctrl = new AbortController();
+    const onParentAbort = () => ctrl.abort();
+    signal?.addEventListener('abort', onParentAbort, { once: true });
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+
     try {
       const resp = await fetch(url, {
         method: 'POST',
@@ -235,26 +315,69 @@ export async function requestAdvice({
         signal: ctrl.signal,
       });
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onParentAbort);
 
-      // If running local static server (no Netlify functions -> 404), fall through to :8788
       if (resp.status === 404 && i < endpoints.length - 1) {
         continue;
+      }
+      if (resp.status !== 404) {
+        allMissingOrUnreachable = false;
       }
 
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.advice) {
         throw new Error(data?.error || `Proxy error (HTTP ${resp.status})`);
       }
-      return { source: 'ai', model: data.model || 'gemini', advice: data.advice };
+
+      staticHostOffline = false;
+      if (data.provider === 'offline') {
+        return {
+          source: 'fallback',
+          provider: 'offline',
+          model: data.model || 'offline-template',
+          banner: data.banner || FALLBACK_BANNER[language === 'kn' ? 'kn' : 'en'],
+          advice: data.advice,
+        };
+      }
+      return {
+        source: 'ai',
+        provider: data.provider || 'gemini',
+        model: data.model || 'gemini',
+        advice: data.advice,
+      };
     } catch (err) {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onParentAbort);
+      if (signal?.aborted) {
+        const abortErr = new Error('Request cancelled');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
       lastErr = err;
-      // Only fall back to second local endpoint on 404 or network connection failure (not 4xx/5xx from real proxy)
-      if (i < endpoints.length - 1 && (err?.name === 'TypeError' || err?.name === 'AbortError')) {
+      const isTransportMiss = err?.name === 'TypeError' || err?.name === 'AbortError';
+      if (!isTransportMiss) {
+        allMissingOrUnreachable = false;
+      }
+      if (i < endpoints.length - 1 && (isTransportMiss || lastErr === err)) {
         continue;
+      }
+      if (allMissingOrUnreachable && !endpointOverride) {
+        staticHostOffline = true;
+        return {
+          ...buildOfflineFallback({ mode, context, question, language }),
+          staticOfflineNotice: true,
+        };
       }
       throw err;
     }
+  }
+
+  if (allMissingOrUnreachable && !endpointOverride) {
+    staticHostOffline = true;
+    return {
+      ...buildOfflineFallback({ mode, context, question, language }),
+      staticOfflineNotice: true,
+    };
   }
   throw lastErr || new Error('AI proxy unavailable');
 }
