@@ -2,6 +2,7 @@ import { loadJSON, esc } from './data.js';
 import { LAYERS, THEMES, RASTERS, addLayer, layerIds, setOpacity } from './layers.js';
 import { renderStory, stopStory } from './story.js';
 import { renderReview, featureCard, destroyCharts } from './panels.js';
+import { initTrace, clearTrace, traceReach, selectArea } from './explorer.js';
 
 const BOUNDS = [[73.999, 15.741], [75.85, 16.454]]; // Ghataprabha basin extent
 const panel = document.getElementById('panel');
@@ -19,11 +20,13 @@ map.addControl(new maplibregl.FullscreenControl(), 'bottom-left');
 
 const api = {
   state,
+  map,
   available: id => loaded.has(id),
   setScene(ids, cam) {
     for (const L of LAYERS) if (loaded.has(L.id)) vis(L, ids.includes(L.id));
     syncPanel();
-    if (cam) map.easeTo({ ...cam, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1200 });
+    // Each scene frames the whole basin (the journey moves the camera, so pitch/bearing alone is not enough).
+    if (cam) map.fitBounds(BOUNDS, { padding: 30, ...cam, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1200 });
   },
 };
 
@@ -38,6 +41,7 @@ map.on('load', async () => {
     note.hidden = false;
     note.innerHTML = 'No map layers in <code>web/data/</code> yet. Run <code>pipeline/run_all.sh</code> to build them. Rainfall charts and Data Review already work.';
   }
+  initTrace(map);
   wireInteractions();
   buildLayerPanel();
   setView('journey');
@@ -46,12 +50,13 @@ map.on('load', async () => {
 // ---- views -----------------------------------------------------------------------------
 function setView(v) {
   state.view = v;
-  stopStory(); destroyCharts(); story = null;
+  stopStory(); destroyCharts(); story = null; clearTrace(map);
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
   if (v === 'journey') { story = api; renderStory(panel, api); }
   else if (v === 'explorer') {
     api.setScene(LAYERS.filter(L => L.on).map(L => L.id), { pitch: 0, bearing: 0 });
-    panel.innerHTML = `<h2>Explorer</h2><p>Switch layers on and off with the <b>Layers</b> button, then click a feature on the map for its details.</p><div id="detail"></div>`;
+    panel.innerHTML = `<h2>Explorer</h2><p>Switch layers on and off with the <b>Layers</b> button, then click a feature on the map for its details.</p>
+      <p><b>Click a river reach</b> to trace everything upstream (amber) and the path down to the Krishna (red). <b>Click a watershed or sub-basin</b> (switch the layer on first) and tick <i>Include everything upstream</i> to select its whole contributing area.</p>`;
   } else if (v === 'review') { api.setScene(['rain_stations', 'basin'], { pitch: 0, bearing: 0 }); renderReview(panel); }
   else renderSources();
 }
@@ -103,11 +108,16 @@ lb.onclick = () => { lp.hidden = !lp.hidden; lb.setAttribute('aria-expanded', St
 function wireInteractions() {
   const ids = LAYERS.filter(L => loaded.has(L.id)).map(L => L.id);
   map.on('click', e => {
-    const hit = map.queryRenderedFeatures(e.point, { layers: ids.filter(id => map.getLayoutProperty(id, 'visibility') === 'visible') })[0];
-    if (!hit) return;
-    const L = LAYERS.find(x => x.id === hit.layer.id);
     if (state.view === 'journey') return;
-    panel.innerHTML = featureCard(L, hit.properties);
+    const live = ids.filter(id => map.getLayoutProperty(id, 'visibility') === 'visible');
+    // Thin river lines are hard to hit: give them a few pixels of tolerance and priority.
+    const pad = 6, box = [[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]];
+    const river = live.includes('rivers') && state.view === 'explorer' ? map.queryRenderedFeatures(box, { layers: ['rivers'] })[0] : null;
+    if (river) { traceReach(map, river.properties, panel); return; }
+    const hit = map.queryRenderedFeatures(e.point, { layers: live })[0];
+    if (!hit) return;
+    if (state.view === 'explorer' && (hit.layer.id === 'watersheds' || hit.layer.id === 'subbasins')) { selectArea(map, hit.layer.id, hit.properties, panel); return; }
+    panel.innerHTML = featureCard(LAYERS.find(x => x.id === hit.layer.id), hit.properties);
   });
   ids.forEach(id => { map.on('mouseenter', id, () => (map.getCanvas().style.cursor = 'pointer')); map.on('mouseleave', id, () => (map.getCanvas().style.cursor = '')); });
 }

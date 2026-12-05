@@ -2,6 +2,7 @@
 import { loadJSON, esc, fmt } from './data.js';
 
 const charts = [];
+export const trackChart = c => (charts.push(c), c);
 export function destroyCharts() { while (charts.length) charts.pop().destroy(); }
 
 export function barChart(canvas, labels, values, { label, color = '#2b6f9e', highlight = null, hiColor = '#c47f17', unit = 'mm' } = {}) {

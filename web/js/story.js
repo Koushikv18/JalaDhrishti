@@ -4,6 +4,7 @@
 // layers on, and say clearly when the data behind them has not been built yet.
 import { loadJSON, esc, fmt } from './data.js';
 import { barChart, destroyCharts } from './panels.js';
+import { droplet, gwLapse, stopJourney } from './journey.js';
 
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -28,11 +29,11 @@ const CHAPTERS = [
 ];
 
 let timer = null;
-export function stopStory() { clearInterval(timer); timer = null; destroyCharts(); }
+export function stopStory() { clearInterval(timer); timer = null; stopJourney(); destroyCharts(); }
 
 export async function renderStory(el, api) {
   let i = api.state.chapter ?? 0;
-  const rain = await loadJSON('rain_summary.json');
+  const [rain, sj] = await Promise.all([loadJSON('rain_summary.json'), loadJSON('story.json')]);
   const go = n => { i = Math.max(0, Math.min(CHAPTERS.length - 1, n)); api.state.chapter = i; draw(); };
 
   function draw() {
@@ -47,9 +48,19 @@ export async function renderStory(el, api) {
     el.querySelectorAll('.steps button').forEach(b => b.onclick = () => go(+b.dataset.k));
     el.querySelector('#prev').onclick = () => go(i - 1);
     el.querySelector('#next').onclick = () => go(i + 1);
-    api.setScene(c.layers, c.camera);
+    const lapse = i === 4 && sj?.gw?.wells && Object.keys(sj.gw.wells).length;
+    api.setScene(lapse ? ['basin'] : c.layers, c.camera);
     if (i === 0) rainChapter(el.querySelector('#ch-body'), rain);
-    if (i === 4) el.querySelector('#ch-body').innerHTML = '<p class="muted">The 2000–2025 depth time-lapse needs <code>story.json</code> and the well series from pipeline steps 05 and 07.</p>';
+    if (i === 3) {
+      const body = el.querySelector('#ch-body');
+      if (sj?.journey?.path?.length > 1) droplet(body, api, sj);
+      else body.innerHTML = '<p class="muted">The droplet journey needs <code>story.json</code> (pipeline step 07, which reads the river network from step 02).</p>';
+    }
+    if (i === 4) {
+      const body = el.querySelector('#ch-body');
+      if (lapse) gwLapse(body, api, sj);
+      else body.innerHTML = '<p class="muted">The 2000–2025 depth time-lapse needs <code>story.json</code> and the well series from pipeline steps 05 and 07.</p>';
+    }
     if (i === 5) el.querySelector('#ch-body').innerHTML = '<p class="muted">Household need is only illustrative (about 100 L per person per day). Industry layers show mapped presence, not water use.</p>';
   }
 

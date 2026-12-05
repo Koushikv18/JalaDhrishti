@@ -29,7 +29,7 @@ cd web && python3 -m http.server 8000
 
 `web/` is a static site with no build step and no server code. All data is pre-built in `web/data/` (about 7 MB). A first visit downloads about 2.4 MB including map tiles; hidden layers load only when switched on. MapLibre GL JS and Chart.js load from public CDNs. The base map is OpenFreeMap, which needs no API key, and the satellite view uses Esri World Imagery.
 
-> **Repository status:** `web/` now holds the full front end (`index.html`, `css/`, `js/`). It runs without a build step and shows layers only when their file exists in `web/data/`. The repo currently ships one generated data file, `web/data/rain_summary.json` (built offline by `pipeline/09_rain_summary.py` from the KWRIS workbook). That powers the rainfall chapter and Data Review. The map layers, rasters, `story.json` and `validation.json` still have to be generated with `pipeline/run_all.sh` on a machine with internet access. The Water Journey droplet animation, groundwater time-lapse and Explorer upstream tracing (§3.2–3.3) are not implemented yet; Explorer currently shows feature details on click.
+> **Repository status:** `web/` holds the full front end (`index.html`, `css/`, `js/`). It runs without a build step and shows layers only when their file exists in `web/data/`. The repo ships one generated data file, `web/data/rain_summary.json` (built offline by `pipeline/09_rain_summary.py` from the KWRIS workbook), which powers the rainfall chapter and Data Review. The map layers, rasters, `story.json` and `validation.json` still have to be generated with `pipeline/run_all.sh` on a machine with internet access. The three interactive features that depend on that data are now written: the **Water Journey droplet animation** (ch. 4), the **groundwater time-lapse** (ch. 5) and **Explorer upstream/downstream tracing**. Each shows a "not built yet" notice until its data file exists. See *Testing status* below.
 
 For a public link, host `web/` on a static host such as GitHub Pages, Netlify or Cloudflare Pages. These compress files and cache them close to visitors. `python3 -m http.server` does neither, so it is slow when shared through a tunnel.
 
@@ -431,6 +431,8 @@ Plain ES modules with no build step:
 | `main.js` | Creates the map (OpenFreeMap style plus Esri imagery, terrain source), adds layers in draw order, wires the views, controls, search, hover, click selection, the animated upstream trace and the flowing-river animation. It also renders the Sources view, including the cross-check results from `validation.json`, and exposes a small API used by the story. |
 | `data.js` | Loads and caches data, builds the river and watershed topology, and does the upstream/downstream traversal, partial-watershed weighting and area-weighted aggregation (§5.2). Also sums reservoir flows into water years with coverage tracking (§5.6), shared by the panels and the story. |
 | `layers.js` | The layer registry: name, theme, provenance, source, styling, legend and hover text for every layer, plus the "not yet available" entries. |
+| `explorer.js` | Explorer selection: click a river reach to draw everything upstream (amber) and the path down to the Krishna (red) with its upstream area, modelled flow and partial-watershed weighting (§5.2); click a watershed or sub-basin and tick *Include everything upstream*. |
+| `journey.js` | Water Journey animations driven by `story.json`: the droplet journey with camera follow, stop pauses, the Hidkal fill gauge, the synced elevation profile and the Krishna's route to the sea (ch. 4), and the 2000–2025 groundwater time-lapse with the basin median chart (ch. 5). All layers, timers and charts are removed when a chapter is left. |
 | `panels.js` | Explorer detail panels (area, reach, gauge, reservoir, discharge, well) and their charts. |
 | `story.js` | Water Journey chapters: scene definitions, callouts, the droplet journey with its synced profile, time-lapses, count-ups and the reservoir gauge. Each chapter's timers, animation loops, markers and charts are cleaned up when you leave it. |
 
@@ -484,6 +486,13 @@ PYTHON=.venv/bin/python pipeline/run_all.sh
 ---
 
 ## 9. Limitations and next steps
+
+### Testing status
+
+- The new interactive features were exercised in headless Chromium (normal and *reduce motion* settings) against **synthetic fixture data**: a made-up river tree, four watersheds, a 180 km journey path and 20 invented wells. The checks covered the droplet playing, pausing at stops, the Hidkal gauge filling, the sea leg, the time-lapse slider and play button, upstream/downstream tracing (counts and panel figures), watershed selection with *Include everything upstream*, cleanup when changing view or chapter, and no console errors. The fixtures were not committed.
+- **Not tested with real data.** `story.json`, `rivers.geojson`, `watersheds.geojson` and the other layers could not be generated where this was written (external data sources are blocked there), so the real files have never been loaded. If a pipeline output differs from the fields the code reads (`journey.path/km/profile/stops`, `to_sea.path`, `gw.wells/coords/median`; reach `id/next/up_km2/catch_km2/q_mod/ws`), expect a visible failure, so please run `pipeline/run_all.sh`, open the site and report what breaks.
+- The MapLibre and Chart.js CDN builds were replaced with the identical npm versions during testing. The OpenFreeMap basemap and Esri imagery were not reachable, so the basemap was a blank background.
+- Explorer's selection panels show area, flow and counts only. Rainfall, land-cover and population statistics for a selection need the zonal-statistics files from pipeline step 04, which are not built.
 
 - **No water balance yet.** The dashboard shows how much rain falls and what reservoirs report, not how much becomes runoff, is consumed or leaves the basin. That needs a runoff model, withdrawal records and return flows.
 - **The split between runoff, infiltration and evapotranspiration** (ch. 3) is conceptual, not measured.
