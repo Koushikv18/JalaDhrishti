@@ -142,6 +142,7 @@ with sync_playwright() as p:
     pg.wait_for_selector("#c-rain", timeout=5000)
     txt90 = pg.inner_text("#c-out")
     check("How to read this:" in pg.inner_text("#panel") and "So what:" in txt90 and "Baseline (90 mm open) vs Scenario:" in txt90, "cascade: renders How-to-read-this, Baseline vs Scenario, and So-what summary")
+    check("Conveyance (routed volume) vs local waterlogging risk" in txt90 and "Local risk" in txt90, "cascade: splits routed conveyance volume from local waterlogging risk")
     check("ML" in txt90 and "m³/s" in txt90, "cascade: reports SCS-CN runoff volumes (ML) and 24h m3/s equivalent")
     check("What should we fix first?" in txt90 and pg.locator("#c-out input[data-fix]").count() >= 5, "cascade: renders Top 10 interventions ranking with toggles")
     check("100/100" not in txt90, "cascade: no reach saturates to 100/100 at 90 mm/day")
@@ -164,7 +165,13 @@ with sync_playwright() as p:
     pg.wait_for_selector("#panel .source-card", timeout=5000)
     src_txt = pg.inner_text("#panel")
     check("Copernicus GLO-30" in src_txt and "Reference / visual only" in src_txt, "sources: clarifies Copernicus DEM vs visual hillshade")
-    check("Validation (grievances vs index)" in src_txt and "Spearman rank correlation" in src_txt, "sources: displays grievance Spearman validation honestly")
+    check("Validation (grievances vs index)" in src_txt and "Local waterlogging risk" in src_txt and "Routed conveyance index" in src_txt and "May–Jun onset" in src_txt, "sources: compares local vs routed index across Jan-Jun and May-Jun onset")
+    check("Did the local index validate? No" in src_txt, "sources: states plainly that the local index did not validate against portal complaints")
+    val_json = json.loads((DATA_DIR / "validation.json").read_text(encoding="utf-8"))
+    gv_json = val_json["grievance_validation"]
+    check(all(k in gv_json["local_waterlogging_index"] for k in ("all_jan_jun", "monsoon_may_jun")) and all(k in gv_json["routed_conveyance_index"] for k in ("all_jan_jun", "monsoon_may_jun")), "data: validation.json has local & routed variants for Jan-Jun and May-Jun onset")
+    wards_feats = json.loads((DATA_DIR / "wards.geojson").read_text(encoding="utf-8"))["features"]
+    check(all("local_risk_index" in f["properties"] for f in wards_feats), "data: all wards carry local_risk_index in wards.geojson")
     check(pg.locator("#panel .source-card a[rel='noopener noreferrer']").count() >= 9, "sources: formatted cards include verified external links")
     check("Provided by the project team" in src_txt, "sources: field-audit forms and KMLs attributed to project team without invented links")
 
