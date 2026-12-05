@@ -865,26 +865,55 @@ def build_hydro_and_story(vrish_geom, ws_features):
         elevs = sample_dem_channel_min(dem, dem_band, path)
     profile = [[km[i], round(elevs[i])] for i in range(len(path))]
 
-    # Key stops snapped along the main stem
+    # Key stops snapped along the main stem (with 1 km nearby counts of flood spots, bottlenecks, and lakes)
+    fl_pts = [shape(f["geometry"]) for f in json.loads((OUT / "flood_prone.geojson").read_text(encoding="utf-8"))["features"]]
+    bn_pts = [shape(f["geometry"]) for f in json.loads((OUT / "bottlenecks.geojson").read_text(encoding="utf-8"))["features"]]
+    lk_pts = [shape(f["geometry"]).centroid for f in json.loads((OUT / "lakes_existing.geojson").read_text(encoding="utf-8"))["features"]]
+
     targets = [
         ("headwaters", "Upper Vrishabhavati headwaters", "Peenya · Yeshwanthpur industrial & urban catchment (VV_1)", path[0]),
-        ("nayandahalli", "Nayandahalli · Mysore Road corridor", "High drain typology density & flood-prone crossings", (77.523, 12.943)),
-        ("kengeri", "Kengeri · RR Nagar", "Stormwater drains converge toward the lower valley (VV_2)", (77.482, 12.905)),
-        ("outlet", "Lower Vrishabhavati · Byramangala", "Leaves Bengaluru toward the Arkavathi and Cauvery", path[-1]),
+        ("rajajinagar", "Rajajinagar · Vijayanagar corridor", "Dense urban drainage & flood hotspot cluster", (77.5438, 12.9604)),
+        ("nayandahalli", "Nayandahalli · Mysore Road", "Central drain confluence & highway bottleneck zone", (77.5271, 12.9354)),
+        ("kengeri", "Kengeri · RR Nagar", "Lower valley convergence & audited culvert bottlenecks", (77.4813, 12.9021)),
+        ("outlet", "Byramangala · Valley outlet", "Leaves Bengaluru toward the Arkavathi and Cauvery", path[-1]),
     ]
     stops = []
-    for key, title, sub, target in targets:
+    for num, (key, title, sub, target) in enumerate(targets, 1):
         best_i = min(range(len(path)), key=lambda idx: haversine_km(path[idx], target))
+        sp = path[best_i]
+        nf = sum(1 for g in fl_pts if haversine_km(sp, (g.x, g.y)) <= 1.2)
+        nb = sum(1 for g in bn_pts if haversine_km(sp, (g.x, g.y)) <= 1.2)
+        nl = sum(1 for g in lk_pts if haversine_km(sp, (g.x, g.y)) <= 1.2)
+        why = f"Within ~1.2 km: {nf} flood-prone spot(s), {nb} audit point(s)/bottleneck(s), {nl} existing lake(s)"
         stops.append({
+            "num": num,
             "key": key,
             "title": title,
             "sub": sub,
-            "lon": round(path[best_i][0], 5),
-            "lat": round(path[best_i][1], 5),
+            "why": why,
+            "near_flood": nf,
+            "near_bneck": nb,
+            "near_lakes": nl,
+            "lon": round(sp[0], 5),
+            "lat": round(sp[1], 5),
             "km": km[best_i],
             "elev": profile[best_i][1],
             "i": best_i,
         })
+
+    # Compute cumulative km along to_sea and label major waypoints
+    sea_path = to_sea["path"]
+    if sea_path:
+        skm = [0.0]
+        for a, b in zip(sea_path[:-1], sea_path[1:]):
+            skm.append(skm[-1] + haversine_km(a, b))
+        sangama = (77.448, 12.268)
+        cauv_i = min(range(len(sea_path)), key=lambda idx: haversine_km(sea_path[idx], sangama))
+        to_sea["waypoints"] = [
+            {"name": "Arkavathi confluence", "lon": sea_path[0][0], "lat": sea_path[0][1], "km": round(total_km, 1)},
+            {"name": "Cauvery confluence (Sangama)", "lon": sea_path[cauv_i][0], "lat": sea_path[cauv_i][1], "km": round(total_km + skm[cauv_i], 1)},
+            {"name": "Bay of Bengal", "lon": sea_path[-1][0], "lat": sea_path[-1][1], "km": round(total_km + skm[-1], 1)},
+        ]
 
     write_json(OUT / "story.json", {
         "journey": {

@@ -246,6 +246,22 @@ async function drainsChapter(box, api) {
 
 // ---- Chapter 4: droplet journey along the Vrishabhavati ---------------------------------------
 const lerp = (a, b, t) => a + (b - a) * t;
+function chaikin(coords, iters = 3) {
+  let pts = coords;
+  for (let k = 0; k < iters; k++) {
+    if (pts.length < 3) break;
+    const out = [pts[0]];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i], p1 = pts[i + 1];
+      out.push([0.75 * p0[0] + 0.25 * p1[0], 0.75 * p0[1] + 0.25 * p1[1]]);
+      out.push([0.25 * p0[0] + 0.75 * p1[0], 0.25 * p0[1] + 0.75 * p1[1]]);
+    }
+    out.push(pts[pts.length - 1]);
+    pts = out;
+  }
+  return pts;
+}
+
 function at(km, d) {
   let lo = 0, hi = km.length - 1;
   while (hi - lo > 1) { const m = (lo + hi) >> 1; km[m] <= d ? (lo = m) : (hi = m); }
@@ -257,21 +273,88 @@ async function journeyChapter(box, api, S) {
   const j = S?.journey;
   if (!j?.path?.length) { box.innerHTML = '<div class="notice">Journey data (<code>story.json</code>) is not built yet.</div>'; return; }
   const map = api.map, stops = j.stops, total = j.length_km;
+  const rivers = await loadJSON('rivers.geojson');
 
   box.innerHTML = `<div class="kpis"><div class="kpi"><b>${fmt(total, 1)} km</b><span>valley main stem</span></div><div class="kpi"><b>${fmt(j.drop_m)} m</b><span>elevation drop (Copernicus 30 m)</span></div></div>
     <div class="chartbox"><canvas id="c-prof"></canvas></div>
     <div class="stopcard" id="stopcard" aria-live="polite"></div>
     <div class="row">${reduce ? '' : '<button class="btn" id="jplay">▶ Play journey</button>'}<button class="btn ghost" id="jnext">Next stop</button><button class="btn ghost" id="jsea">Route to the sea</button></div>`;
 
-  addTemp(map, 'journey-path', ln(j.path), [
-    { id: 'journey-path', type: 'line', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#2b6f9e', 'line-width': 3.5, 'line-opacity': 0.9 } }]);
-  addTemp(map, 'journey-stops', { type: 'FeatureCollection', features: stops.map(s => ({ type: 'Feature', properties: { title: s.title }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } })) }, [
-    { id: 'journey-stops', type: 'circle', paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#3b2a1a', 'circle-stroke-width': 2 } }]);
+  // Smoothed river network scaled by upstream area with dark bank casing
+  const smoothNetwork = {
+    type: 'FeatureCollection',
+    features: (rivers?.features ?? []).map(f => ({
+      ...f,
+      geometry: { type: 'LineString', coordinates: chaikin(f.geometry.coordinates, 2) },
+    })),
+  };
+  const smoothMain = chaikin(j.path, 3);
+  addTemp(map, 'journey-net', smoothNetwork, [
+    { id: 'journey-casing', type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#183046', 'line-width': ['interpolate', ['linear'], ['get', 'up_km2'], 15, 4.5, 190, 12], 'line-opacity': 0.85 } },
+    { id: 'journey-channel', type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#2b6f9e', 'line-width': ['interpolate', ['linear'], ['get', 'up_km2'], 15, 2.5, 190, 8.5], 'line-opacity': 0.95 } },
+  ]);
+  addTemp(map, 'journey-path', ln(smoothMain), [
+    { id: 'journey-path', type: 'line', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#1d5680', 'line-width': 4, 'line-opacity': 0.5 } },
+    { id: 'journey-flow', type: 'line', layout: { 'line-cap': 'butt' }, paint: { 'line-color': '#9be2ff', 'line-width': 2.5, 'line-dasharray': [2, 3], 'line-opacity': 0.9 } },
+  ]);
+
+  // Animate moving flow dashes when prefers-reduced-motion is not set
+  if (!reduce) {
+    const dashSeq = [[2, 3], [0, 1, 2, 2], [0, 2, 2, 1], [0, 3, 2, 0], [1, 3, 1, 0]];
+    let dsIdx = 0;
+    const flowTimer = setInterval(() => {
+      if (map.getLayer('journey-flow')) {
+        map.setPaintProperty('journey-flow', 'line-dasharray', dashSeq[dsIdx % dashSeq.length]);
+        dsIdx++;
+      }
+    }, 140);
+    cleanups.push(() => clearInterval(flowTimer));
+  }
+
+  // Numbered stops with labels
+  const stopFC = {
+    type: 'FeatureCollection',
+    features: stops.map((s, idx) => ({
+      type: 'Feature',
+      properties: { num: String(s.num ?? idx + 1), title: s.title, label: `${s.num ?? idx + 1}. ${s.title}` },
+      geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
+    })),
+  };
+  const stopLayers = [
+    { id: 'journey-stops', type: 'circle', paint: { 'circle-radius': 9, 'circle-color': '#fffaf0', 'circle-stroke-color': '#3b2a1a', 'circle-stroke-width': 2 } },
+  ];
+  if (map.getStyle()?.glyphs) {
+    stopLayers.push({
+      id: 'journey-stop-nums', type: 'symbol',
+      layout: { 'text-field': ['get', 'num'], 'text-font': ['Noto Sans Bold'], 'text-size': 11, 'text-allow-overlap': true },
+      paint: { 'text-color': '#3b2a1a' },
+    });
+    stopLayers.push({
+      id: 'journey-stop-titles', type: 'symbol',
+      layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': 10.5, 'text-offset': [0, 1.4], 'text-anchor': 'top' },
+      paint: { 'text-color': '#3b2a1a', 'text-halo-color': '#fffaf0', 'text-halo-width': 1.5 },
+    });
+  }
+  addTemp(map, 'journey-stops', stopFC, stopLayers);
+
   const drop = addTemp(map, 'droplet', pt(j.path[0]), [
     { id: 'droplet-halo', type: 'circle', paint: { 'circle-radius': 14, 'circle-color': '#2b6f9e', 'circle-opacity': 0.25 } },
     { id: 'droplet', type: 'circle', paint: { 'circle-radius': 7, 'circle-color': '#2b9ae0', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } }]);
   const sea = addTemp(map, 'sea-route', ln([]), [
-    { id: 'sea-route', type: 'line', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#7a4fa0', 'line-width': 3, 'line-dasharray': [2, 1.5] } }]);
+    { id: 'sea-route', type: 'line', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#7a4fa0', 'line-width': 3.5, 'line-dasharray': [2, 1.5] } }]);
+  const wpLayers = [
+    { id: 'sea-waypoints', type: 'circle', paint: { 'circle-radius': 6, 'circle-color': '#7a4fa0', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } },
+  ];
+  if (map.getStyle()?.glyphs) {
+    wpLayers.push({
+      id: 'sea-waypoint-labels', type: 'symbol',
+      layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 11, 'text-offset': [0, -1.2], 'text-anchor': 'bottom' },
+      paint: { 'text-color': '#4a226b', 'text-halo-color': '#fffaf0', 'text-halo-width': 1.5 },
+    });
+  }
+  const seaWp = addTemp(map, 'sea-waypoints-src', { type: 'FeatureCollection', features: [] }, wpLayers);
 
   const prof = j.profile.map(([x, y]) => ({ x, y }));
   const chart = track(new Chart(box.querySelector('#c-prof'), {
@@ -295,16 +378,35 @@ async function journeyChapter(box, api, S) {
     if (follow) map.jumpTo({ center: c });
   };
   const card = box.querySelector('#stopcard');
-  const showStop = k => {
+  const showStop = (k, pausedMsg = false) => {
     const s = stops[k];
-    card.innerHTML = `<h3>${esc(s.title)}</h3><div class="muted">${esc(s.sub)}</div><p class="muted">${fmt(s.km, 1)} km from headwaters · ${fmt(s.elev)} m ASL <span class="badge Derived">Copernicus 30 m DEM</span></p>`;
+    const num = s.num ?? k + 1;
+    const pauseNote = pausedMsg ? `<div class="notice" style="padding:4px 8px;margin:4px 0"><b>Paused at stop ${num} of ${stops.length}:</b> ${esc(s.why || s.sub)}</div>` : '';
+    card.innerHTML = `${pauseNote}<h3>${num}. ${esc(s.title)}</h3>
+      <div class="muted">${esc(s.sub)}</div>
+      <p class="muted"><b>Why this stop:</b> ${esc(s.why || s.sub)}</p>
+      <p class="muted">${fmt(s.km, 1)} km from headwaters · ${fmt(s.elev)} m ASL <span class="badge Derived">Copernicus 30 m DEM</span></p>`;
   };
   const showSea = () => {
     const t = S.to_sea; if (!t?.path?.length) return;
-    sea.setData(ln(t.path));
-    const xs = t.path.map(p => p[0]), ys = t.path.map(p => p[1]);
+    // Connect Vrishabhavati outlet directly to sea route as one continuous flow
+    const contPath = [j.path[j.path.length - 1], ...t.path];
+    sea.setData(ln(contPath));
+    const wps = t.waypoints || [];
+    seaWp.setData({
+      type: 'FeatureCollection',
+      features: wps.map(w => ({
+        type: 'Feature',
+        properties: { label: `${w.name} (${fmt(w.km, 1)} km)` },
+        geometry: { type: 'Point', coordinates: [w.lon, w.lat] },
+      })),
+    });
+    const xs = contPath.map(p => p[0]), ys = contPath.map(p => p[1]);
     map.fitBounds([[Math.min(...xs, ...j.path.map(p => p[0])), Math.min(...ys)], [Math.max(...xs), Math.max(...ys, ...j.path.map(p => p[1]))]], { padding: 40, pitch: 0, bearing: 0, duration: reduce ? 0 : 1800 });
-    card.innerHTML = `<h3>On to the Bay of Bengal</h3><div class="muted">Via the Arkavathi and Cauvery, water travels a further ${fmt(t.length_km)} km across ${fmt(t.reaches)} HydroRIVERS reaches to the ocean.</div><p class="muted"><span class="badge Derived">Derived</span> from HydroRIVERS flow directions.</p>`;
+    card.innerHTML = `<h3>On to the Bay of Bengal</h3>
+      <div class="muted">Continuous flow from headwaters (${fmt(total, 1)} km) via Arkavathi &amp; Cauvery (+${fmt(t.length_km)} km across ${fmt(t.reaches)} HydroRIVERS reaches).</div>
+      ${wps.length ? `<ul class="muted" style="padding-left:18px;margin:4px 0">${wps.map(w => `<li><b>${esc(w.name)}</b>: ${fmt(w.km, 1)} cumulative km</li>`).join('')}</ul>` : ''}
+      <p class="muted"><span class="badge Derived">Derived</span> from HydroRIVERS flow directions.</p>`;
   };
 
   const setPlaying = on => { playing = on; const b = box.querySelector('#jplay'); if (b) b.textContent = on ? '⏸ Pause' : '▶ Play journey'; };
@@ -314,24 +416,24 @@ async function journeyChapter(box, api, S) {
     if (t >= pauseUntil) {
       d = Math.min(total, d + (dt / 1000) * (total / 18));
       const s = stops[nextStop];
-      if (s && d >= s.km) { d = s.km; showStop(nextStop); nextStop++; pauseUntil = t + 2200; }
+      if (s && d >= s.km) { d = s.km; showStop(nextStop, true); nextStop++; pauseUntil = t + 2200; }
       place(d, true);
       if (d >= total && nextStop >= stops.length) { setPlaying(false); showSea(); return; }
     }
     raf = requestAnimationFrame(frame);
   };
-  const reset = () => { d = 0; nextStop = 0; place(0, false); showStop(0); nextStop = 1; };
+  const reset = () => { d = 0; nextStop = 0; sea.setData(ln([])); seaWp.setData({ type: 'FeatureCollection', features: [] }); place(0, false); showStop(0, false); nextStop = 1; };
   const play = () => {
     if (playing) { setPlaying(false); cancelAnimationFrame(raf); return; }
     if (d >= total) reset();
-    sea.setData(ln([]));
+    sea.setData(ln([])); seaWp.setData({ type: 'FeatureCollection', features: [] });
     map.easeTo({ center: j.path[Math.round(d / total * (j.path.length - 1))], zoom: 12, pitch: 45, duration: 800 });
     setPlaying(true); pauseUntil = performance.now() + 900; last = performance.now(); raf = requestAnimationFrame(frame);
   };
   const jump = () => {
     setPlaying(false); cancelAnimationFrame(raf);
-    if (nextStop >= stops.length) { reset(); map.easeTo({ center: j.path[0], zoom: 11.5, duration: reduce ? 0 : 800 }); return; }
-    const s = stops[nextStop]; d = s.km; place(d, false); showStop(nextStop); nextStop++;
+    if (nextStop >= stops.length) { showSea(); nextStop = 0; return; }
+    const s = stops[nextStop]; d = s.km; place(d, false); showStop(nextStop, false); nextStop++;
     map.easeTo({ center: [s.lon, s.lat], zoom: 12.5, duration: reduce ? 0 : 900 });
   };
   box.querySelector('#jplay')?.addEventListener('click', play);
