@@ -1,17 +1,38 @@
-import { loadJSON, esc, fmt, buildTopology, upstreamLevels, downstreamIds, lineFC, weightedStats, upstreamWatersheds, nearestFeature } from './data.js';
+import { loadJSON, clearLoadCache, esc, fmt, buildTopology, upstreamLevels, downstreamIds, lineFC, weightedStats, upstreamWatersheds, nearestFeature, interiorPoint, fuzzyMatchScore, stripWardNum } from './data.js';
 import { LAYERS, THEMES, addLayer, layerIds, setOpacity } from './layers.js';
 import { renderLegend } from './legend.js';
 import { renderStory, stopStory } from './story.js';
-import { renderReview, renderCascade, downloadWardCard, featureCard, destroyCharts, reachCard, watershedCard } from './panels.js';
+import { renderStart, renderReview, renderCascade, downloadWardCard, featureCard, destroyCharts, reachCard, watershedCard, resolveWardFeature } from './panels.js';
 
 const BOUNDS = [[77.38, 12.85], [77.61, 13.05]]; // Vrishabhavati valley extent
+const FIRST_TIP_KEY = 'jala_first_tip_seen_v1';
+const FONT_SIZE_KEY = 'jala_font_size_v1';
+const CORE_LAYERS = ['basin', 'wards', 'flood_prone', 'lakes_existing', 'lakes_lost', 'primary_drains', 'bottlenecks'];
+const LAYER_BY_ID = new Map(LAYERS.map(L => [L.id, L]));
+
 const panel = document.getElementById('panel');
 const note = document.getElementById('map-note');
-const loaded = new Map();
-const state = { view: 'journey', chapter: 0, lang: 'en', legCollapsed: false };
-let story = null;
-let demoTimer = null;
 const legendEl = document.getElementById('map-legend');
+const loadingEl = document.getElementById('map-loading');
+const loadingTxt = document.getElementById('map-loading-txt');
+
+const loaded = new Map();
+const pendingLoads = new Map();
+const hoveredWired = new Set();
+let imgBoundsCache = null;
+
+const state = {
+  view: 'start',
+  chapter: 0,
+  lang: 'en',
+  legCollapsed: matchMedia('(max-width: 860px)').matches,
+  lastStartSel: null,
+  fontSizePx: 16,
+};
+let story = null;
+let startHandle = null;
+let demoTimer = null;
+
 function updateLegend() {
   const visibleIds = LAYERS.filter(L => loaded.has(L.id) && map.getLayoutProperty(L.id, 'visibility') === 'visible').map(L => L.id);
   renderLegend(legendEl, { visibleIds, mode: state.view, lang: state.lang, collapsed: state.legCollapsed });
@@ -21,28 +42,100 @@ function updateLegend() {
   });
 }
 
-const I18N = {
+export const I18N = {
   en: {
-    journey: 'Valley Story', cascade: 'Cascade Simulator', explorer: 'Explorer', review: 'Rain & Grievances', sources: 'Sources',
-    themes: ['Basin & terrain', 'Drains & typology', 'Lakes & wetlands', 'Flood & vulnerability', 'Context (optional)'],
-    lenses: [
-      { id: 'flood', label: 'Where does it flood?', layers: ['basin', 'flood_prone', 'vulnerable', 'primary_drains', 'rivers'], desc: 'Shows 40 BBMP flood-prone hotspots and 89 vulnerable spots along Vrishabhavati’s primary Raja Kaluves.' },
-      { id: 'lakes', label: 'Which lakes are lost?', layers: ['basin', 'lakes_existing', 'lakes_lost', 'wetlands'], desc: 'Compares 69 existing lakes against 54 lost/encroached lake beds (~224 ha strictly inside the valley).' },
-      { id: 'blocked', label: 'Where are drains blocked?', layers: ['basin', 'bottlenecks', 'typology', 'primary_drains'], desc: 'Highlights 285 field-audited drain bottlenecks (stagnation, solid waste, flood history) and 452 edge typology segments.' },
-      { id: 'drainsto', label: 'What does my area drain into?', layers: ['basin', 'watersheds', 'rivers', 'primary_drains', 'subbasins'], desc: 'Click any river reach to trace upstream/downstream, any sub-basin, or anywhere on the map for your nearest drain and sub-basin.' },
-    ],
+    start: 'Start here',
+    journey: 'The Story',
+    cascade: 'What if it rains?',
+    explorer: 'Explore the map',
+    review: 'Rain & Complaints',
+    sources: 'About the data',
+    demoBtn: '▶ Quick tour',
+    stopDemoBtn: '⏹ Stop tour',
     langBtn: 'ಕನ್ನಡ',
+    langAria: 'Switch language to Kannada',
+    mapOptions: 'Map options',
+    searchPh: 'Search area, ward, lake or drain…',
+    searchEmpty: 'No match, try a nearby area like Kengeri or Peenya.',
+    tipTitle: 'How to use this map:',
+    tipBody: 'Tap any spot on the map to check flood risk, or zoom in with + and −.',
+    mapLoading: 'Loading map…',
+    loadErr: 'Could not load map data. Please check your connection and try again.',
+    retryBtn: 'Retry loading map',
+    mapRadio: 'Map',
+    satRadio: 'Satellite',
+    moreDetails: 'Show more details (map layers)',
+    explorerTitle: 'Explore the map',
+    explorerWhat: 'Browse flood hotspots, surviving vs lost lakes, blocked drains, and water flow paths across the valley. <b>Key finding:</b> Flood spots cluster closely where lost lakes and main drains meet dense roads.',
+    explorerPrompt: 'Pick a question above or tap anywhere on the map to see the nearest lake, drain, and flood spot.',
+    nearestTitle: 'What is nearest to this spot?',
+    nearDrainArea: 'Drainage area',
+    nearWard: 'Ward',
+    nearDrain: 'Nearest drain',
+    nearLake: 'Nearest lake',
+    nearFlood: 'Nearest known flood spot',
+    rightHere: 'right here',
+    awayM: m => `${m} m away`,
+    aboutTitle: 'About the data',
+    whatTitle: 'What am I looking at?',
+    whatAboutBody: 'Where every map layer, rain chart, and drain survey comes from — and where our data still has gaps. <b>Key finding:</b> Flood scores are map and survey estimates, not live water sensors in your street.',
+    honestTitle: 'Honest check: Did risk scores match 2025 civic complaints?',
+    honestBody: 'No. Even after separating street waterlogging risk from river flow, our map scores did not predict which wards filed the most water complaints (statistics in "For researchers" below). High-complaint southern wards report many street-drain issues where field surveys and flood polygons are sparse.',
+    researchersSummary: 'For researchers: statistical checks, coverage gaps &amp; calibration',
+    themes: ['Valley & land', 'Drains & what is beside them', 'Lakes & wetlands', 'Flood spots', 'More background layers'],
+    lenses: [
+      { id: 'flood', label: 'Where does it flood?', layers: ['basin', 'flood_prone', 'vulnerable', 'primary_drains', 'rivers'], desc: 'Shows 40 recorded flood spots and 89 low at-risk spots along Vrishabhavati’s main storm drains.' },
+      { id: 'lakes', label: 'Which lakes are lost?', layers: ['basin', 'lakes_existing', 'lakes_lost', 'wetlands'], desc: 'Compares 69 lakes alive today (blue) against 54 lost or built-over lake beds (brown, ~224 ha inside the valley).' },
+      { id: 'blocked', label: 'Where are drains blocked?', layers: ['basin', 'bottlenecks', 'typology', 'primary_drains'], desc: 'Shows 285 field-audited blocked drain spots (stagnant water, solid waste, past flooding) and drain-side land use.' },
+      { id: 'drainsto', label: 'Where does rain here flow?', layers: ['basin', 'watersheds', 'rivers', 'primary_drains', 'subbasins'], desc: 'Tap any blue river line to trace uphill water entering and downstream path out, or tap anywhere on the map.' },
+    ],
   },
   kn: {
-    journey: 'ಕಣಿವೆ ಕಥೆ', cascade: 'ಪ್ರವಾಹ ಸಿಮ್ಯುಲೇಟರ್', explorer: 'ನಕ್ಷೆ ಅನ್ವೇಷಕ', review: 'ಮಳೆ ಮತ್ತು ದೂರುಗಳು', solutions: 'ಪರಿಹಾರಗಳು', sources: 'ಮೂಲಗಳು',
+    start: 'ಇಲ್ಲಿ ಪ್ರಾರಂಭಿಸಿ',
+    journey: 'ಕಣಿವೆ ಕಥೆ',
+    cascade: 'ಮಳೆ ಬಂದರೆ?',
+    explorer: 'ನಕ್ಷೆ ನೋಡಿ',
+    review: 'ಮಳೆ ಮತ್ತು ದೂರುಗಳು',
+    sources: 'ಮಾಹಿತಿಯ ಬಗ್ಗೆ',
+    demoBtn: '▶ ತ್ವರಿತ ನೋಟ',
+    stopDemoBtn: '⏹ ನಿಲ್ಲಿಸಿ',
+    langBtn: 'EN',
+    langAria: 'Switch language to English',
+    mapOptions: 'ನಕ್ಷೆ ಆಯ್ಕೆಗಳು',
+    searchPh: 'ಏರಿಯಾ, ವಾರ್ಡ್, ಕೆರೆ ಅಥವಾ ಕಾಲುವೆ ಹುಡುಕಿ…',
+    searchEmpty: 'ಯಾವುದೇ ಫಲಿತಾಂಶವಿಲ್ಲ, ಕೆಂಗೇರಿ ಅಥವಾ ಪೀಣ್ಯ ಪ್ರಯತ್ನಿಸಿ.',
+    tipTitle: 'ನಕ್ಷೆ ಬಳಸುವ ವಿಧಾನ:',
+    tipBody: 'ಅಪಾಯ ತಿಳಿಯಲು ನಕ್ಷೆಯ ಮೇಲೆ ಎಲ್ಲಿಯಾದರೂ ಒತ್ತಿ, ಅಥವಾ + / − ಮೂಲಕ ಜೂಮ್ ಮಾಡಿ.',
+    mapLoading: 'ನಕ್ಷೆ ಲೋಡ್ ಆಗುತ್ತಿದೆ…',
+    loadErr: 'ನಕ್ಷೆ ಮಾಹಿತಿ ಲೋಡ್ ಆಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಇಂಟರ್ನೆಟ್ ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+    retryBtn: 'ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ',
+    mapRadio: 'ಸಾಮಾನ್ಯ ನಕ್ಷೆ',
+    satRadio: 'ಉಪಗ್ರಹ ಚಿತ್ರ',
+    moreDetails: 'ಹೆಚ್ಚಿನ ಪದರಗಳನ್ನು ತೋರಿಸಿ (ನಕ್ಷೆ ಪದರಗಳು)',
+    explorerTitle: 'ನಕ್ಷೆ ನೋಡಿ',
+    explorerWhat: 'ಪ್ರವಾಹ ತಾಣಗಳು, ಇರುವ ಮತ್ತು ಮುಚ್ಚಿದ ಕೆರೆಗಳು, ಹಾಗೂ ಕಾಲುವೆ ತಡೆಗಳನ್ನು ಇಲ್ಲಿ ಪರಿಶೀಲಿಸಿ. <b>ಮುಖ್ಯ ಅಂಶ:</b> ಕೆರೆ ಜಾಗ ಕಳೆದುಕೊಂಡ ಮತ್ತು ಮುಖ್ಯ ಕಾಲುವೆ ಸೇರುವ ಭಾಗಗಳಲ್ಲಿ ಹೆಚ್ಚು ಪ್ರವಾಹ ತಾಣಗಳಿವೆ.',
+    explorerPrompt: 'ಮೇಲಿನ ಪ್ರಶ್ನೆ ಒತ್ತಿ ಅಥವಾ ಹತ್ತಿರದ ಕೆರೆ, ಕಾಲುವೆ ಮತ್ತು ಪ್ರವಾಹ ಸ್ಥಳ ನೋಡಲು ನಕ್ಷೆ ಮೇಲೆ ಒತ್ತಿ.',
+    nearestTitle: 'ಈ ಸ್ಥಳದ ಹತ್ತಿರ ಏನಿದೆ?',
+    nearDrainArea: 'ಜಲಾನಯನ ಪ್ರದೇಶ',
+    nearWard: 'ವಾರ್ಡ್',
+    nearDrain: 'ಹತ್ತಿರದ ಕಾಲುವೆ',
+    nearLake: 'ಹತ್ತಿರದ ಕೆರೆ',
+    nearFlood: 'ಹತ್ತಿರದ ಪ್ರವಾಹ ತಾಣ',
+    rightHere: 'ಇಲ್ಲೇ',
+    awayM: m => `${m} ಮೀ ದೂರ`,
+    aboutTitle: 'ಮಾಹಿತಿಯ ಬಗ್ಗೆ',
+    whatTitle: 'ಇಲ್ಲಿ ಏನನ್ನು ನೋಡುತ್ತಿದ್ದೀರಿ?',
+    whatAboutBody: 'ಪ್ರತಿ ನಕ್ಷೆ, ಮಳೆ ಪಟ್ಟಿ ಮತ್ತು ಕಾಲುವೆ ಸಮೀಕ್ಷೆ ಎಲ್ಲಿಂದ ಬಂದಿದೆ ಎಂಬುದರ ವಿವರ. <b>ಮುಖ್ಯ ಅಂಶ:</b> ನಮ್ಮ ಅಂದಾಜು ನಕ್ಷೆ ಮತ್ತು ಸಮೀಕ್ಷೆಯನ್ನು ಆಧರಿಸಿದೆ — ಬೀದಿ ನೀರಿನ ಸೆನ್ಸರ್‌ಗಳಲ್ಲ.',
+    honestTitle: 'ಪ್ರಾಮಾಣಿಕ ಪರಿಶೀಲನೆ: ಈ ಅಂಕಗಳು 2025ರ ದೂರುಗಳಿಗೆ ಹೊಂದಿಕೆಯಾದವೇ?',
+    honestBody: 'ಇಲ್ಲ. ಬೀದಿ ನೀರು ನಿಲ್ಲುವ ಅಪಾಯವನ್ನು ಬೇರ್ಪಡಿಸಿದ ನಂತರವೂ ನಮ್ಮ ಅಂಕಗಳು ನಾಗರಿಕ ದೂರುಗಳ ಸಂಖ್ಯೆಗೆ ಬಲವಾಗಿ ಹೊಂದಿಕೆಯಾಗಲಿಲ್ಲ (ಅಂಕಿಅಂಶಗಳು ಕೆಳಗಿನ "ಸಂಶೋಧಕರಿಗೆ" ವಿಭಾಗದಲ್ಲಿವೆ).',
+    researchersSummary: 'ಸಂಶೋಧಕರಿಗೆ: ಅಂಕಿಅಂಶಗಳ ಪರಿಶೀಲನೆ ಮತ್ತು ಮಾಹಿತಿ ಕೊರತೆಗಳು',
     themes: ['ಕಣಿವೆ ಮತ್ತು ಭೂಪ್ರದೇಶ', 'ಕಾಲುವೆಗಳು', 'ಕೆರೆಗಳು ಮತ್ತು ತೇವಭೂಮಿ', 'ಪ್ರವಾಹ ತಾಣಗಳು', 'ಇತರ ಪದರಗಳು'],
     lenses: [
-      { id: 'flood', label: 'ಪ್ರವಾಹ ಎಲ್ಲಿ ಸಂಭವಿಸುತ್ತದೆ?', layers: ['basin', 'flood_prone', 'vulnerable', 'primary_drains', 'rivers'], desc: 'ವೃಷಭಾವತಿ ಕಾಲುವೆಗಳ ಉದ್ದಕ್ಕೂ ಇರುವ 40 ಪ್ರವಾಹ ಪೀಡಿತ ತಾಣಗಳು ಮತ್ತು 89 ದುರ್ಬಲ ಸ್ಥಳಗಳನ್ನು ತೋರಿಸುತ್ತದೆ.' },
-      { id: 'lakes', label: 'ಯಾವ ಕೆರೆಗಳು ಕಳೆದುಹೋಗಿವೆ?', layers: ['basin', 'lakes_existing', 'lakes_lost', 'wetlands'], desc: '69 ಇರುವ ಕೆರೆಗಳು ಮತ್ತು 54 ಕಳೆದುಹೋದ / ಒತ್ತುವರಿ ಕೆರೆಗಳನ್ನು (~224 ಹೆಕ್ಟೇರ್ ಕಣಿವೆಯೊಳಗೆ) ಹೋಲಿಸುತ್ತದೆ.' },
-      { id: 'blocked', label: 'ಕಾಲುವೆಗಳು ಎಲ್ಲಿ ತಡೆದಿವೆ?', layers: ['basin', 'bottlenecks', 'typology', 'primary_drains'], desc: '285 ತಪಾಸಣಾ ತಡೆಗಳು ಮತ್ತು 452 ಕಾಲುವೆ ಅಂಚಿನ ವರ್ಗೀಕರಣ ಭಾಗಗಳನ್ನು ತೋರಿಸುತ್ತದೆ.' },
-      { id: 'drainsto', label: 'ನನ್ನ ಪ್ರದೇಶ ಎಲ್ಲಿಗೆ ಹರಿಯುತ್ತದೆ?', layers: ['basin', 'watersheds', 'rivers', 'primary_drains', 'subbasins'], desc: 'ಹರಿವಿನ ದಿಕ್ಕು ನೋಡಲು ನದಿ ಅಥವಾ ನಕ್ಷೆಯ ಯಾವುದೇ ಸ್ಥಳದ ಮೇಲೆ ಕ್ಲಿಕ್ ಮಾಡಿ.' },
+      { id: 'flood', label: 'ಪ್ರವಾಹ ಎಲ್ಲಿ ಬರುತ್ತದೆ?', layers: ['basin', 'flood_prone', 'vulnerable', 'primary_drains', 'rivers'], desc: 'ವೃಷಭಾವತಿ ಮುಖ್ಯ ಕಾಲುವೆಗಳ ಪಕ್ಕದ 40 ಪ್ರವಾಹ ತಾಣಗಳು ಮತ್ತು 89 ತಗ್ಗು ಸ್ಥಳಗಳನ್ನು ತೋರಿಸುತ್ತದೆ.' },
+      { id: 'lakes', label: 'ಯಾವ ಕೆರೆಗಳು ಕಳೆದುಹೋಗಿವೆ?', layers: ['basin', 'lakes_existing', 'lakes_lost', 'wetlands'], desc: '69 ಇರುವ ಕೆರೆಗಳು ಮತ್ತು 54 ಮುಚ್ಚಿದ / ಒತ್ತುವರಿ ಕೆರೆಗಳನ್ನು (~224 ಹೆಕ್ಟೇರ್) ತೋರಿಸುತ್ತದೆ.' },
+      { id: 'blocked', label: 'ಕಾಲುವೆಗಳು ಎಲ್ಲಿ ತಡೆದಿವೆ?', layers: ['basin', 'bottlenecks', 'typology', 'primary_drains'], desc: '285 ಕಾಲುವೆ ತಡೆಗಳು ಮತ್ತು ಕಾಲುವೆ ಅಂಚಿನ ಕಟ್ಟಡಗಳ ವಿವರ ತೋರಿಸುತ್ತದೆ.' },
+      { id: 'drainsto', label: 'ನಮ್ಮ ಬೀದಿ ನೀರು ಎಲ್ಲಿಗೆ ಹರಿಯುತ್ತದೆ?', layers: ['basin', 'watersheds', 'rivers', 'primary_drains', 'subbasins'], desc: 'ನೀರಿನ ಹರಿವು ನೋಡಲು ನದಿ ಗೆರೆ ಅಥವಾ ನಕ್ಷೆಯ ಯಾವುದೇ ಸ್ಥಳ ಒತ್ತಿ.' },
     ],
-    langBtn: 'EN',
   },
 };
 
@@ -57,90 +150,245 @@ const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const EMPTY = { type: 'FeatureCollection', features: [] };
 let traceTimer = null, includeUp = false;
 
-if (location.hash === '#debug') window.jala = { map, state: null };
+const DEBUG_MODE = location.hash.includes('debug');
+if (DEBUG_MODE) window.jala = { map, state };
+
+const vis = (L, on) => layerIds(L).forEach(id => map.getLayer(id) && map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'));
+
+function wireLayerCursor(id) {
+  if (hoveredWired.has(id)) return;
+  const L = LAYER_BY_ID.get(id);
+  if (!L || L.kind === 'raster') return;
+  hoveredWired.add(id);
+  map.on('mouseenter', id, () => (map.getCanvas().style.cursor = 'pointer'));
+  map.on('mouseleave', id, () => (map.getCanvas().style.cursor = ''));
+}
+
+function showLoadError(msg) {
+  const T = I18N[state.lang];
+  note.hidden = false;
+  note.innerHTML = `<p style="margin:0 0 8px">${esc(msg || T.loadErr)}</p>
+    <button type="button" id="retry-load-btn" class="btn">${esc(T.retryBtn)}</button>`;
+  note.querySelector('#retry-load-btn').onclick = async () => {
+    note.hidden = true;
+    clearLoadCache();
+    loadingEl.hidden = false;
+    await ensureLayers(CORE_LAYERS);
+    loadingEl.hidden = true;
+    setView(state.view, true);
+  };
+}
+
+async function ensureLayers(ids) {
+  const needIds = [...new Set(ids)].filter(id => LAYER_BY_ID.has(id) && !loaded.has(id));
+  if (!needIds.length) return [];
+  const needRaster = needIds.some(id => LAYER_BY_ID.get(id).kind === 'raster');
+  if (needRaster && !imgBoundsCache) {
+    imgBoundsCache = await loadJSON('img/bounds.json');
+  }
+  const tasks = needIds.map(id => {
+    if (!pendingLoads.has(id)) {
+      const L = LAYER_BY_ID.get(id);
+      const p = (L.kind === 'raster' ? Promise.resolve(Boolean(imgBoundsCache?.[L.imgKey])) : loadJSON(L.file))
+        .then(data => {
+          pendingLoads.delete(id);
+          if (data && !loaded.has(id)) {
+            if (addLayer(map, L, data, imgBoundsCache)) {
+              loaded.set(id, data);
+              wireLayerCursor(id);
+            }
+          }
+          return data;
+        });
+      pendingLoads.set(id, p);
+    }
+    return pendingLoads.get(id);
+  });
+  const res = await Promise.all(tasks);
+  syncPanel();
+  return res;
+}
 
 const api = {
   map, state,
-  available: id => loaded.has(id),
-  setScene(ids, cam) {
+  available: id => Boolean(LAYER_BY_ID.has(id)),
+  async setScene(ids, cam) {
+    await ensureLayers(ids);
     for (const L of LAYERS) if (loaded.has(L.id)) vis(L, ids.includes(L.id));
     syncPanel();
     updateLegend();
     if (cam) map.easeTo({ ...cam, duration: reduceMotion ? 0 : 1200 });
   },
 };
-if (window.jala) window.jala.state = state;
 
-const vis = (L, on) => layerIds(L).forEach(id => map.getLayer(id) && map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'));
+function dismissFirstTip() {
+  const tip = document.getElementById('first-tip');
+  if (!tip || tip.hidden) return;
+  tip.hidden = true;
+  try { localStorage.setItem(FIRST_TIP_KEY, '1'); } catch { /* ignore */ }
+}
+
+function initFirstTip() {
+  const tip = document.getElementById('first-tip');
+  const closeBtn = document.getElementById('first-tip-close');
+  if (!tip || !closeBtn) return;
+  try {
+    if (localStorage.getItem(FIRST_TIP_KEY)) return;
+  } catch { /* ignore */ }
+  tip.hidden = false;
+  closeBtn.onclick = dismissFirstTip;
+  map.once('click', dismissFirstTip);
+}
+
+function applyFontSize(px) {
+  const clamped = Math.max(16, Math.min(20, Number(px) || 16));
+  state.fontSizePx = clamped;
+  document.documentElement.style.fontSize = `${clamped}px`;
+  const dec = document.getElementById('font-dec');
+  const inc = document.getElementById('font-inc');
+  if (dec) dec.disabled = clamped <= 16;
+  if (inc) inc.disabled = clamped >= 20;
+  try { localStorage.setItem(FONT_SIZE_KEY, String(clamped)); } catch { /* ignore */ }
+}
+
+function initFontControls() {
+  let saved = 16;
+  try { saved = Number(localStorage.getItem(FONT_SIZE_KEY) || 16); } catch { /* ignore */ }
+  applyFontSize(saved);
+  document.getElementById('font-dec').onclick = () => applyFontSize(state.fontSizePx - 2);
+  document.getElementById('font-inc').onclick = () => applyFontSize(state.fontSizePx + 2);
+}
+
+function parseWardHash() {
+  const m = location.hash.match(/ward=([^&]+)/i);
+  if (!m) return null;
+  const raw = decodeURIComponent(m[1]).trim();
+  const wardsFC = loaded.get('wards');
+  if (!raw || !wardsFC?.features) return null;
+  // Match leading ward number or ward name
+  const byNum = wardsFC.features.find(f => {
+    const numMatch = String(f.properties?.name || '').match(/^(\d+)\s*-/);
+    return numMatch && numMatch[1] === raw;
+  });
+  if (byNum) {
+    const [lng, lat] = interiorPoint(byNum.geometry);
+    return { lngLat: { lng, lat }, customPlace: byNum.properties.name, updateHash: false };
+  }
+  const byName = resolveWardFeature(raw, wardsFC);
+  return byName ? { lngLat: { lng: byName.lng, lat: byName.lat }, customPlace: byName.wardName, updateHash: false } : null;
+}
+
+map.on('error', e => {
+  const msg = String(e?.error?.message || '');
+  if (/tile|style|openfreemap|network|failed to fetch/i.test(msg) && !loaded.size) {
+    showLoadError();
+  }
+});
 
 map.on('load', async () => {
+  initFontControls();
   map.addSource('esri', { type: 'raster', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], tileSize: 256, attribution: 'Esri World Imagery' });
   map.addLayer({ id: 'esri', type: 'raster', source: 'esri', layout: { visibility: 'none' } });
 
-  const imgBounds = await loadJSON('img/bounds.json');
-  const results = await Promise.all(LAYERS.map(async L => [L, L.kind === 'raster' ? Boolean(imgBounds?.[L.imgKey]) : await loadJSON(L.file)]));
-  for (const [L, data] of results) {
-    if (data && addLayer(map, L, data, imgBounds)) loaded.set(L.id, data);
-  }
-  if (!loaded.size) {
-    note.hidden = false;
-    note.innerHTML = 'No map layers in <code>web/data/</code> yet. Run <code>python pipeline/build_vrishabhavati.py</code>.';
+  loadingTxt.textContent = I18N[state.lang].mapLoading;
+  loadingEl.hidden = false;
+  await ensureLayers(CORE_LAYERS);
+  loadingEl.hidden = true;
+
+  if (!loaded.has('wards') || !loaded.has('basin')) {
+    showLoadError();
   }
   initTraceOverlays();
   wireInteractions();
   buildLayerPanel();
-  setView('journey');
+  initFirstTip();
+
+  const initialWard = parseWardHash();
+  if (initialWard) state.lastStartSel = initialWard;
+  setView('start');
 });
 
-// ---- views -----------------------------------------------------------------------------
+// ---- views ---------------------------------------------------------------------------------
 function stopDemo() {
   if (demoTimer) { clearTimeout(demoTimer); demoTimer = null; }
   const db = document.getElementById('demo-btn');
-  if (db) db.textContent = '▶ Demo';
+  if (db) db.textContent = I18N[state.lang].demoBtn;
 }
 
-function setView(v, keepDemo = false) {
+async function setView(v, keepDemo = false) {
   if (!keepDemo) stopDemo();
   state.view = v;
-  stopStory(); destroyCharts(); story = null; clearTrace();
+  stopStory(); destroyCharts(); story = null; startHandle = null; clearTrace();
+  panel.scrollTop = 0; // Always reset panel scroll to top on tab switch
+  const T = I18N[state.lang];
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
-  if (v === 'journey') { story = api; renderStory(panel, api); }
-  else if (v === 'cascade') {
-    api.setScene(['basin', 'primary_drains', 'lakes_existing', 'lakes_lost', 'flood_prone', 'bottlenecks'], { pitch: 0, bearing: 0 });
-    renderCascade(panel, map);
+
+  if (v === 'start') {
+    await api.setScene(['basin', 'flood_prone', 'lakes_existing', 'lakes_lost', 'primary_drains'], { pitch: 0, bearing: 0 });
+    startHandle = renderStart(panel, {
+      loaded,
+      api,
+      map,
+      lang: state.lang,
+      panelEl: panel,
+      initialSelection: state.lastStartSel,
+      onNavigate: nextV => setView(nextV),
+      onStateChange: sel => { state.lastStartSel = sel; },
+    });
+  } else if (v === 'journey') {
+    story = api;
+    await renderStory(panel, api);
+  } else if (v === 'cascade') {
+    await api.setScene(['basin', 'primary_drains', 'lakes_existing', 'lakes_lost', 'flood_prone', 'bottlenecks'], { pitch: 0, bearing: 0 });
+    await renderCascade(panel, map, state.lang);
   } else if (v === 'explorer') {
-    const lenses = I18N[state.lang].lenses;
-    api.setScene(LAYERS.filter(L => L.on).map(L => L.id), { pitch: 0, bearing: 0 });
-    panel.innerHTML = `<h2>${esc(I18N[state.lang].explorer)}</h2>
-      <div class="row" style="flex-wrap:wrap;gap:6px" id="lens-bar">
-        ${lenses.map(l => `<button type="button" class="btn ghost lens-btn" data-lens="${l.id}" style="padding:5px 9px;font-size:12px">${esc(l.label)}</button>`).join('')}
+    const lenses = T.lenses;
+    const defIds = LAYERS.filter(L => L.on).map(L => L.id);
+    await api.setScene(defIds, { pitch: 0, bearing: 0 });
+    panel.innerHTML = `<h2>${esc(T.explorerTitle)}</h2>
+      <div class="what-box"><b>${esc(T.whatTitle)}</b><p style="margin:4px 0 0">${T.explorerWhat}</p></div>
+      <div class="row" id="lens-bar">
+        ${lenses.map(l => `<button type="button" class="btn ghost lens-btn" data-lens="${l.id}" style="flex:1 1 46%;font-size:.875rem">${esc(l.label)}</button>`).join('')}
       </div>
-      <p id="lens-desc" class="muted">Choose a preset lens or click anywhere on the map to inspect the nearest drain, lake, ward, flood spot, and sub-basin. Click a <b>river reach</b> to trace upstream (amber) and downstream (red).</p>
+      <p id="lens-desc" class="muted">${esc(T.explorerPrompt)}</p>
       <div id="detail"></div>
       <div id="nearest-box"></div>`;
     panel.querySelectorAll('.lens-btn').forEach(btn => {
-      btn.onclick = () => {
+      btn.onclick = async () => {
         const l = lenses.find(x => x.id === btn.dataset.lens);
         if (!l) return;
         panel.querySelectorAll('.lens-btn').forEach(b => b.classList.toggle('active', b === btn));
-        api.setScene(l.layers, { pitch: 0, bearing: 0 });
+        await api.setScene(l.layers, { pitch: 0, bearing: 0 });
         panel.querySelector('#lens-desc').textContent = l.desc;
       };
     });
-  } else if (v === 'review') { api.setScene(['basin', 'wards', 'flood_prone', 'primary_drains'], { pitch: 0, bearing: 0 }); renderReview(panel); }
-  else renderSources();
+  } else if (v === 'review') {
+    await api.setScene(['basin', 'wards', 'flood_prone', 'primary_drains'], { pitch: 0, bearing: 0 });
+    await renderReview(panel, state.lang);
+  } else {
+    renderSources();
+  }
 }
+
 document.getElementById('nav').onclick = e => e.target.dataset.view && setView(e.target.dataset.view);
 addEventListener('keydown', e => { if (state.view === 'journey' && story?.keys && !/INPUT|TEXTAREA/.test(e.target.tagName)) story.keys(e); });
 
 function applyLang() {
   const dict = I18N[state.lang];
+  document.documentElement.lang = state.lang === 'kn' ? 'kn' : 'en';
   document.querySelectorAll('#nav button').forEach(b => { if (dict[b.dataset.view]) b.textContent = dict[b.dataset.view]; });
-  document.getElementById('lang-btn').textContent = dict.langBtn;
+  const lbBtn = document.getElementById('lang-btn');
+  lbBtn.textContent = dict.langBtn;
+  lbBtn.setAttribute('aria-label', dict.langAria);
+  document.getElementById('layers-btn').textContent = dict.mapOptions;
+  document.getElementById('search').placeholder = dict.searchPh;
+  document.getElementById('first-tip-title').textContent = dict.tipTitle;
+  document.getElementById('first-tip-body').textContent = dict.tipBody;
+  loadingTxt.textContent = dict.mapLoading;
+  if (!demoTimer) document.getElementById('demo-btn').textContent = dict.demoBtn;
   buildLayerPanel();
   updateLegend();
-  if (state.view === 'journey') renderStory(panel, api);
-  if (state.view === 'explorer') setView('explorer', true);
+  setView(state.view, Boolean(demoTimer));
 }
 document.getElementById('lang-btn').onclick = () => {
   state.lang = state.lang === 'en' ? 'kn' : 'en';
@@ -150,13 +398,13 @@ document.getElementById('lang-btn').onclick = () => {
 document.getElementById('demo-btn').onclick = () => {
   if (demoTimer) { stopDemo(); return; }
   const db = document.getElementById('demo-btn');
-  db.textContent = '⏹ Stop Demo';
+  db.textContent = I18N[state.lang].stopDemoBtn;
   const steps = [
     [0, () => { state.chapter = 0; setView('journey', true); }],
     [9000, () => { state.chapter = 2; setView('journey', true); }],
     [9000, () => { state.chapter = 3; setView('journey', true); setTimeout(() => document.getElementById('jplay')?.click(), 400); }],
     [14000, () => { setView('cascade', true); }],
-    [9000, () => { const r = document.getElementById('c-rain'); if (r) { r.value = '130'; r.dispatchEvent(new Event('input')); } }],
+    [9000, () => { const r = document.getElementById('c-rain'); if (r) { r.value = '160'; r.dispatchEvent(new Event('input')); } }],
     [9000, () => { const cb = document.querySelector('#c-out input[data-fix]'); if (cb) cb.click(); }],
     [10000, () => { stopDemo(); }],
   ];
@@ -171,35 +419,36 @@ document.getElementById('demo-btn').onclick = () => {
 };
 
 const SOURCE_CARDS = [
-  { title: 'HydroSHEDS (HydroBASINS & HydroRIVERS)', pub: 'WWF / HydroSHEDS', lic: 'CC BY 4.0', year: '2013–2019', prov: 'Derived',
-    use: 'Vrishabhavati valley L12 sub-basins, connected river reaches, and Arkavathi–Cauvery route to the sea.', url: 'https://www.hydrosheds.org' },
-  { title: 'Copernicus GLO-30 (30 m) DEM', pub: 'ESA / European Union', lic: 'Copernicus Free & Open', year: '2021–2024', prov: 'Derived',
-    use: '30 m river elevation profile, reach channel slopes, and sub-basin elevation/slope statistics.', url: 'https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM' },
-  { title: 'ESA WorldCover 10 m', pub: 'European Space Agency', lic: 'CC BY 4.0', year: '2021', prov: 'Derived',
-    use: '10 m land-cover classes (tif1.tif) and area-weighted SCS Curve Numbers (HSG C, AMC II assumptions).', url: 'https://esa-worldcover.org' },
-  { title: 'WorldPop 2020 Population', pub: 'WorldPop / Univ. of Southampton', lic: 'CC BY 4.0', year: '2020', prov: 'Modelled',
-    use: 'Sub-basin population counts and per-10k-population ward normalisation in validation.', url: 'https://www.worldpop.org' },
-  { title: 'Open-Meteo Weather Forecast API', pub: 'Open-Meteo', lic: 'CC BY 4.0', year: 'Live', prov: 'Estimated',
-    use: 'Live 7-day precipitation forecast at 12.95°N, 77.50°E driving the forecast simulator mode.', url: 'https://open-meteo.com' },
-  { title: 'India Meteorological Department (IMD) Rainfall', pub: 'IMD / MoES (via rainfall.csv)', lic: 'GoI Open Data', year: '1901–2025', prov: 'Observed',
-    use: '125-year Bengaluru monthly/annual rainfall series and 1991–2020 Long Period Average (1,077.1 mm).', url: 'https://mausam.imd.gov.in' },
+  { title: 'HydroSHEDS rivers & watersheds', pub: 'WWF / HydroSHEDS', lic: 'CC BY 4.0', year: '2013–2019', prov: 'Derived',
+    use: 'Mapped Vrishabhavati valley drainage borders, river paths, and outflow down to the Cauvery river.', url: 'https://www.hydrosheds.org' },
+  { title: 'Copernicus 30 m elevation map (DEM)', pub: 'European Space Agency', lic: 'Open access', year: '2021–2024', prov: 'Derived',
+    use: 'Satellite height and slope measurements for the river journey and drainage areas.', url: 'https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM' },
+  { title: 'ESA WorldCover 10 m land map', pub: 'European Space Agency', lic: 'CC BY 4.0', year: '2021', prov: 'Derived',
+    use: 'Buildings, trees, and water surfaces across central Bengaluru for estimating rainwater runoff.', url: 'https://esa-worldcover.org' },
+  { title: 'WorldPop 2020 population', pub: 'WorldPop / Univ. of Southampton', lic: 'CC BY 4.0', year: '2020', prov: 'Modelled',
+    use: 'Resident estimates inside each drainage area and ward.', url: 'https://www.worldpop.org' },
+  { title: 'Open-Meteo weather forecast', pub: 'Open-Meteo', lic: 'CC BY 4.0', year: 'Live', prov: 'Estimated',
+    use: 'Live 7-day weather forecast for Bengaluru.', url: 'https://open-meteo.com' },
+  { title: 'India Meteorological Department (IMD) rain records', pub: 'IMD / MoES', lic: 'GoI Open Data', year: '1901–2025', prov: 'Observed',
+    use: '125 years of Bengaluru monthly rain records (1991–2020 average = 1,077.1 mm).', url: 'https://mausam.imd.gov.in' },
   { title: 'Mod Foundation · Stormwater & the City', pub: 'Mod Foundation / Oorvani / BSF', lic: 'Open civic GIS', year: '2024–2025', prov: 'Reference',
-    use: 'Primary & secondary drains, drain typology, GBA wards, existing & lost lakes, and field-audit portal.', url: 'https://mod-foundation.github.io/' },
-  { title: 'OpenFreeMap', pub: 'OpenFreeMap / OSM contributors', lic: 'ODbL', year: '2024–2025', prov: 'Reference',
-    use: 'Vector Liberty basemap tiles and Noto Sans glyphs for map labels.', url: 'https://openfreemap.org' },
+    use: 'Main and feeder storm drains, ward boundaries, existing and lost lakes, and field surveys.', url: 'https://mod-foundation.github.io/' },
+  { title: 'OpenFreeMap', pub: 'OpenFreeMap / OpenStreetMap', lic: 'ODbL', year: '2024–2025', prov: 'Reference',
+    use: 'Background street map tiles and street names.', url: 'https://openfreemap.org' },
   { title: 'MapLibre GL JS', pub: 'MapLibre', lic: 'BSD-3-Clause', year: 'v4.7.1', prov: 'Reference',
-    use: 'Interactive WebGL map rendering and animated flow overlays.', url: 'https://maplibre.org' },
+    use: 'Interactive map viewer.', url: 'https://maplibre.org' },
   { title: 'Chart.js', pub: 'Chart.js contributors', lic: 'MIT', year: 'v4.4.1', prov: 'Reference',
-    use: 'Rainfall, elevation profile, ENSO comparison, and monthly grievance charts.', url: 'https://www.chartjs.org' },
-  { title: 'Field-Audit Forms & Local KML/CSV Layers', pub: 'Provided by the project team', lic: 'Project dataset', year: '2024–2025', prov: 'Observed',
-    use: 'Files in Vrishabhavati-main/: form-1.csv, form-2.csv, form-3.csv (bottlenecks & flood history), grievnace.csv (BBMP complaints), flood prone.kml, culnerable.kml, lakes.kml, urban and rural lakes.kmz, wetlands.kml, slopes.kml, mod-foundation_DEM.tif (Reference / visual only hillshade), and mod-foundation_*.geojson.', url: null },
+    use: 'Rain and complaint charts.', url: 'https://www.chartjs.org' },
+  { title: 'Project field audits & BBMP 2025 records', pub: 'Provided by the project team', lic: 'Project dataset', year: '2024–2025', prov: 'Observed',
+    use: 'Drain audit forms (form-1/2/3.csv), Jan–Jun 2025 BBMP complaint log (grievnace.csv), flood/lake KML maps, and visual terrain hillshade.', url: null },
 ];
 
 async function renderSources() {
+  const T = I18N[state.lang];
   const v = await loadJSON('validation.json');
   const rows = v ? (Array.isArray(v) ? v : (v.checks || [])) : null;
   const gv = v?.grievance_validation;
-  const fmtSp = r => (r && r.rho != null ? `ρ=${r.rho}, p=${r.p_value} (n=${r.n})` : `n=${r?.n ?? 0}`);
+  const fmtSp = r => (r && r.rho != null ? `ρ = ${r.rho}, p = ${r.p_value} (n = ${r.n})` : `n = ${r?.n ?? 0}`);
   const valRow = (lbl, lObj, rObj) => `<tr><td>${lbl}</td><td><b>${esc(fmtSp(lObj))}</b></td><td>${esc(fmtSp(rObj))}</td></tr>`;
   const loc = gv?.local_waterlogging_index;
   const rte = gv?.routed_conveyance_index;
@@ -217,16 +466,22 @@ async function renderSources() {
       <b>${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.title)} ↗</a>` : esc(c.title)}</b>
       <span class="badge ${c.prov}">${esc(c.prov)}</span>
     </div>
-    <div class="muted">${esc(c.pub)} · Licence: ${esc(c.lic)} · ${esc(c.year)}</div>
-    <p style="margin:4px 0 0;font-size:13px">${esc(c.use)}</p>
+    <div class="muted">${esc(c.pub)} · ${esc(c.year)}</div>
+    <p style="margin:4px 0 0">${esc(c.use)}</p>
   </div>`).join('');
 
-  panel.innerHTML = `<h2>Sources &amp; Methodology</h2>
-    <p>Every layer carries a provenance badge so measured data is not mistaken for an estimate or visual reference.</p>
-    <p>${['Observed', 'Derived', 'Estimated', 'Modelled', 'Reference'].map(b => `<span class="badge ${b}">${b}</span>`).join(' ')}</p>
-    <div class="notice"><b>Transparency note:</b> <code>Terrain hillshade (DEM)</code> (<code>mod-foundation_DEM.tif</code>) is a <b>Reference / visual only</b> RGBA hillshade and cannot be measured from. All river elevation profiles, sub-basin elevation ranges, and terrain slopes are computed from <b>Copernicus GLO-30 (30 m) DEM</b>. The <b>AQUA CASCADE</b> simulator splits uncalibrated SCS-CN routed conveyance volume from area-normalised local waterlogging risk. Plan costs, crew speeds and lead times are placeholders.</div>
-    <details open><summary>Validation (grievances vs index)</summary><div>
-      ${gv && loc && rte ? `<p><b>Diagnosis:</b> ${esc(gv.diagnosis)}</p>
+  panel.innerHTML = `<h2>${esc(T.aboutTitle)}</h2>
+    <div class="what-box">
+      <b>${esc(T.whatTitle)}</b>
+      <p style="margin:4px 0 0">${T.whatAboutBody}</p>
+    </div>
+    <div class="notice">
+      <b>${esc(T.honestTitle)}</b>
+      <p style="margin:4px 0 0">${esc(T.honestBody)}</p>
+      <p style="margin:4px 0 0">Plan costs, crew speeds and lead times are placeholders.</p>
+    </div>
+    <details><summary>${T.researchersSummary}</summary><div>
+      ${gv && loc && rte ? `<p><b>Validation diagnosis:</b> ${esc(gv.diagnosis)}</p>
         <p class="muted">${esc(gv.method)}</p>
         <table><thead><tr><th>BBMP water/drain complaints</th><th>Local waterlogging risk</th><th>Routed conveyance index</th></tr></thead><tbody>
           ${valRow('Jan–Jun 2025 · Raw counts', loc.all_jan_jun?.raw_counts, rte.all_jan_jun?.raw_counts)}
@@ -236,40 +491,56 @@ async function renderSources() {
           ${valRow('May–Jun onset · Per km²', loc.monsoon_may_jun?.per_ward_area_km2, rte.monsoon_may_jun?.per_ward_area_km2)}
           ${valRow('May–Jun onset · Per 10k pop', loc.monsoon_may_jun?.per_10k_population, rte.monsoon_may_jun?.per_10k_population)}
         </tbody></table>
-        ${drv ? `<details style="margin-top:6px"><summary>Single physical drivers vs complaints / km² (n=38)</summary><div><table><thead><tr><th>Local driver</th><th>Jan–Jun 2025</th><th>May–Jun onset</th></tr></thead><tbody>
+        ${drv ? `<details style="margin-top:8px"><summary>Single physical drivers vs complaints / km² (n = 38)</summary><div><table><thead><tr><th>Local driver</th><th>Jan–Jun 2025</th><th>May–Jun onset</th></tr></thead><tbody>
           ${Object.entries(drv).map(([k, val]) => `<tr><td>${esc(drvLabels[k] || k)}</td><td>${esc(fmtSp(val.vs_all_per_km2))}</td><td>${esc(fmtSp(val.vs_mayjun_per_km2))}</td></tr>`).join('')}
         </tbody></table></div></details>` : ''}
-        <div class="notice" style="margin-top:8px"><b>Did the local index validate?</b> No — it removes the misleading negative bias of routed downstream volume, but correlations with BBMP complaints remain near zero (all p &gt; 0.05). ${esc(gv.limits)}</div>` : '<span class="muted">Run <code>build_vrishabhavati.py</code> to compute validation.</span>'}
+        <p class="muted" style="margin-top:8px"><b>Did the local index validate?</b> No — all correlations stay near zero (p &gt; 0.05). ${esc(gv.limits)}</p>` : '<span class="muted">Validation data not loaded yet.</span>'}
+      <hr style="border:0;border-top:1px solid var(--line);margin:10px 0">
+      <p class="muted"><b>Elevation note:</b> Visual terrain hillshade (<code>mod-foundation_DEM.tif</code>) is Reference / visual only. Elevation and slope use Copernicus GLO-30 (30 m).</p>
+      ${rows ? `<table><tbody>${rows.map(r => `<tr><td><b>${esc(r.check ?? '')}</b></td><td>${esc(r.result ?? '')}</td></tr>`).join('')}</tbody></table>` : ''}
+      <p class="muted" style="margin-top:8px"><b>What is needed for exact flood depth forecasts:</b> Sub-hourly rain gauges across neighbourhoods, river water-level sensors, surveyed drain cross-sections, and mapped flood-water heights.</p>
     </div></details>
-    <h3>Dataset &amp; Platform Credits</h3>
-    ${cardsHtml}
-    <details open><summary>Data coverage &amp; known gaps</summary><div>${rows ? `<table><tbody>${rows.map(r => `<tr><td>${esc(r.check ?? '')}</td><td>${esc(r.result ?? '')}</td></tr>`).join('')}</tbody></table>` : '<span class="muted">validation.json not built yet.</span>'}</div></details>
-    <details><summary>What is needed for hydraulic calibration</summary><div>Calibrating physical flood depths would require sub-hourly rain-gauge time series, river stage/discharge gauge records, surveyed drain cross-sections, and historical flood-extent observations.</div></details>`;
+    <h3>Dataset &amp; Map Credits</h3>
+    ${cardsHtml}`;
 }
 
-// ---- layer panel -------------------------------------------------------------------------
+// ---- map options (layer panel with on-demand loading) --------------------------------------
 function buildLayerPanel() {
+  const T = I18N[state.lang];
   const box = document.getElementById('layer-panel');
-  const layerListHtml = THEMES.map((t, ti) => `<div class="theme">${esc(I18N[state.lang].themes[ti] || t)}</div>` + LAYERS.filter(L => L.theme === t).map(L => {
-      const ok = loaded.has(L.id);
-      const badgeText = L.provLabel || L.prov;
-      return `<div class="lrow ${ok ? '' : 'off'}" data-id="${L.id}"><input type="checkbox" ${ok ? '' : 'disabled'} ${ok && map.getLayoutProperty(L.id, 'visibility') === 'visible' ? 'checked' : ''}>
-        <span>${esc(L.name)}</span><span class="badge ${L.prov}">${esc(badgeText)}</span>
-        ${ok ? `<input type="range" min="0" max="1" step="0.05" value="${L.opacity ?? 1}" aria-label="Opacity">` : '<small>not built</small>'}</div>`;
-    }).join('')).join('');
-  box.innerHTML = `<label class="lrow"><input type="radio" name="base" value="map" checked> Map</label>
-    <label class="lrow"><input type="radio" name="base" value="sat"> Satellite</label>
-    <details style="margin-top:6px"><summary>Advanced layers</summary><div>${layerListHtml}</div></details>`;
-  box.onchange = e => {
+  const layerListHtml = THEMES.map((t, ti) => `<div class="theme">${esc(T.themes[ti] || t)}</div>` + LAYERS.filter(L => L.theme === t).map(L => {
+    const isVis = loaded.has(L.id) && map.getLayoutProperty(L.id, 'visibility') === 'visible';
+    return `<div class="lrow" data-id="${L.id}"><input type="checkbox" ${isVis ? 'checked' : ''} aria-label="${esc(L.name)}">
+      <span>${esc(L.name)}</span>
+      <input type="range" min="0" max="1" step="0.05" value="${L.opacity ?? 1}" aria-label="Opacity for ${esc(L.name)}"></div>`;
+  }).join('')).join('');
+  box.innerHTML = `<label class="lrow"><input type="radio" name="base" value="map" checked> ${esc(T.mapRadio)}</label>
+    <label class="lrow"><input type="radio" name="base" value="sat"> ${esc(T.satRadio)}</label>
+    <details style="margin-top:8px"><summary>${esc(T.moreDetails)}</summary><div>${layerListHtml}</div></details>`;
+  box.onchange = async e => {
     if (e.target.name === 'base') { map.setLayoutProperty('esri', 'visibility', e.target.value === 'sat' ? 'visible' : 'none'); return; }
     const row = e.target.closest('.lrow'); const L = LAYERS.find(x => x.id === row?.dataset.id);
-    if (L && e.target.type === 'checkbox') { vis(L, e.target.checked); updateLegend(); }
+    if (L && e.target.type === 'checkbox') {
+      if (e.target.checked && !loaded.has(L.id)) {
+        await ensureLayers([L.id]);
+      }
+      if (loaded.has(L.id)) vis(L, e.target.checked);
+      updateLegend();
+    }
   };
-  box.oninput = e => { const row = e.target.closest('.lrow'); const L = LAYERS.find(x => x.id === row?.dataset.id); if (L && e.target.type === 'range') setOpacity(map, L, +e.target.value); };
+  box.oninput = async e => {
+    const row = e.target.closest('.lrow'); const L = LAYERS.find(x => x.id === row?.dataset.id);
+    if (L && e.target.type === 'range') {
+      if (!loaded.has(L.id)) await ensureLayers([L.id]);
+      if (loaded.has(L.id)) setOpacity(map, L, +e.target.value);
+    }
+  };
 }
+
 function syncPanel() {
   document.querySelectorAll('#layer-panel .lrow[data-id] input[type=checkbox]').forEach(cb => {
-    const id = cb.closest('.lrow').dataset.id; if (loaded.has(id)) cb.checked = map.getLayoutProperty(id, 'visibility') === 'visible';
+    const id = cb.closest('.lrow').dataset.id;
+    cb.checked = loaded.has(id) && map.getLayoutProperty(id, 'visibility') === 'visible';
   });
 }
 const lb = document.getElementById('layers-btn'), lp = document.getElementById('layer-panel');
@@ -281,20 +552,21 @@ function initTraceOverlays() {
   map.addLayer({ id: 'sel-ws', source: 'sel-ws', type: 'fill', paint: { 'fill-color': '#e08a00', 'fill-opacity': 0.28 } });
   map.addLayer({ id: 'sel-ws-edge', source: 'sel-ws', type: 'line', paint: { 'line-color': '#b36b00', 'line-width': 2 } });
   map.addSource('cascade-net', { type: 'geojson', data: EMPTY });
-  map.addLayer({ id: 'cascade-net', source: 'cascade-net', type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['coalesce', ['get', 'risk_color'], '#3a7d44'], 'line-width': 4.5 } });
+  map.addLayer({ id: 'cascade-net', source: 'cascade-net', type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['coalesce', ['get', 'risk_color'], '#1f6a3a'], 'line-width': 4.5 } });
   map.addSource('cascade-hops', { type: 'geojson', data: EMPTY });
   map.addLayer({ id: 'cascade-hops', source: 'cascade-hops', type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: { 'line-color': ['case', ['==', ['get', 'hop'], 0], '#ffae00', '#7a4fa0'], 'line-width': ['case', ['==', ['get', 'hop'], 0], 10, ['max', 5, ['-', 9, ['get', 'hop']]]], 'line-opacity': 0.75 } });
+    paint: { 'line-color': ['case', ['==', ['get', 'hop'], 0], '#ffae00', '#663a8c'], 'line-width': ['case', ['==', ['get', 'hop'], 0], 10, ['max', 5, ['-', 9, ['get', 'hop']]]], 'line-opacity': 0.75 } });
   if (map.getStyle()?.glyphs) {
     map.addLayer({ id: 'cascade-hop-labels', source: 'cascade-hops', type: 'symbol',
       layout: { 'symbol-placement': 'line-center', 'text-field': ['get', 'hop_label'], 'text-font': ['Noto Sans Bold'], 'text-size': 11, 'text-allow-overlap': true },
-      paint: { 'text-color': '#3b2a1a', 'text-halo-color': '#fffaf0', 'text-halo-width': 1.6 } });
+      paint: { 'text-color': '#2b1e12', 'text-halo-color': '#fffaf0', 'text-halo-width': 1.6 } });
   }
   for (const [id, color] of [['trace-up', '#e08a00'], ['trace-down', '#c0392b']]) {
     map.addSource(id, { type: 'geojson', data: EMPTY });
     map.addLayer({ id, source: id, type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': color, 'line-width': 3.5 } });
   }
 }
+
 function clearTrace() {
   clearInterval(traceTimer);
   for (const id of ['sel-ws', 'cascade-net', 'cascade-hops', 'trace-up', 'trace-down']) map.getSource(id)?.setData(EMPTY);
@@ -315,10 +587,11 @@ async function traceReach(feature) {
   }
   const zonal = await loadJSON('zonal.json');
   const stats = zonal ? weightedStats(topo, upIds, zonal) : null;
-  panel.querySelector('#detail').innerHTML = reachCard(p, { up: upIds.length, down: down.length }, stats, zonal);
+  panel.querySelector('#detail').innerHTML = reachCard(p, { up: upIds.length, down: down.length }, stats, zonal, state.lang);
 }
 
 async function selectWatershed(feature, withUp) {
+  await ensureLayers(['watersheds']);
   const wsFC = loaded.get('watersheds'); if (!wsFC) return;
   const id = feature.properties.id, ids = upstreamWatersheds(wsFC, id), set = new Set(withUp ? ids : [id]);
   clearTrace();
@@ -330,50 +603,68 @@ async function selectWatershed(feature, withUp) {
     upStats = weightedStats(topo, [...topo.byId.values()].filter(f => set.has(f.properties.ws)).map(f => f.properties.id), zonal);
   }
   const box = panel.querySelector('#detail');
-  box.innerHTML = watershedCard(feature.properties, zonal?.watersheds?.[id], ids, upStats, withUp, zonal);
+  box.innerHTML = watershedCard(feature.properties, zonal?.watersheds?.[id], ids, upStats, withUp, zonal, state.lang);
   box.querySelector('#incl-up').onchange = e => { includeUp = e.target.checked; selectWatershed(feature, includeUp); };
 }
 
 const KIND_RANK = { circle: 0, line: 1, fill: 2 };
-function renderNearest(lngLat) {
+function nearestContext(lngLat) {
+  const pt = [lngLat.lng, lngLat.lat];
+  return {
+    pt,
+    nd: nearestFeature(pt, loaded.get('primary_drains')) || nearestFeature(pt, loaded.get('secondary_drains')),
+    nl: nearestFeature(pt, loaded.get('lakes_existing'), true) || nearestFeature(pt, loaded.get('lakes_lost'), true),
+    nw: nearestFeature(pt, loaded.get('wards'), true),
+    nf: nearestFeature(pt, loaded.get('flood_prone')),
+    ns: nearestFeature(pt, loaded.get('subbasins'), true),
+  };
+}
+
+function renderNearest(ctx) {
+  const T = I18N[state.lang];
   const nb = panel.querySelector('#nearest-box');
   if (!nb) return;
-  const pt = [lngLat.lng, lngLat.lat];
-  const nd = nearestFeature(pt, loaded.get('primary_drains')) || nearestFeature(pt, loaded.get('secondary_drains'));
-  const nl = nearestFeature(pt, loaded.get('lakes_existing'), true) || nearestFeature(pt, loaded.get('lakes_lost'), true);
-  const nw = nearestFeature(pt, loaded.get('wards'), true);
-  const nf = nearestFeature(pt, loaded.get('flood_prone'));
-  const ns = nearestFeature(pt, loaded.get('subbasins'), true);
-  const dStr = r => (!r ? '–' : r.inside ? 'inside' : `${fmt(r.distKm * 1000, 0)} m`);
+  const dStr = r => (!r ? '–' : r.inside ? T.rightHere : T.awayM(fmt(r.distKm * 1000, 0)));
+  const lakeLine = ctx.nl ? `<b>${esc(ctx.nl.f.properties.name ?? '–')}</b> (${dStr(ctx.nl)})` : '–';
+  const floodLine = ctx.nf ? `<b>${esc(ctx.nf.f.properties.name ?? '–')}</b> (${dStr(ctx.nf)})` : '–';
+  const drainLine = ctx.nd ? `<b>${esc(ctx.nd.f.properties.name ?? '–')}</b> (${dStr(ctx.nd)})` : '–';
+  const wardLine = ctx.nw ? `<b>${esc(ctx.nw.f.properties.name ?? '–')}</b>` : '–';
+  const subLine = ctx.ns ? `<b>${esc(ctx.ns.f.properties.name ?? '–')}</b> (${dStr(ctx.ns)})` : '–';
   nb.innerHTML = `<div class="stopcard" style="min-height:0;margin-top:10px">
-    <h3>Nearest to clicked point <small class="muted">${pt[1].toFixed(4)}°N, ${pt[0].toFixed(4)}°E</small></h3>
-    <table><tbody>
-      <tr><th>Sub-basin</th><td>${esc(ns?.f?.properties?.name ?? '–')} (${dStr(ns)})</td></tr>
-      <tr><th>Ward</th><td>${esc(nw?.f?.properties?.name ?? '–')} (${dStr(nw)}${nw?.f?.properties?.water_complaints != null ? `, ${nw.f.properties.water_complaints} water/drain complaints` : ''})</td></tr>
-      <tr><th>Nearest drain</th><td>${esc(nd?.f?.properties?.name ?? '–')} (${dStr(nd)})</td></tr>
-      <tr><th>Nearest lake</th><td>${esc(nl?.f?.properties?.name ?? '–')} (${dStr(nl)})</td></tr>
-      <tr><th>Nearest flood spot</th><td>${esc(nf?.f?.properties?.name ?? '–')} (${dStr(nf)})</td></tr>
-    </tbody></table></div>`;
+    <h3>${esc(T.nearestTitle)}</h3>
+    <p style="margin:6px 0">${state.lang === 'kn'
+      ? `ಹತ್ತಿರದ ಕೆರೆ ${lakeLine}. ಹತ್ತಿರದ ಪ್ರವಾಹ ತಾಣ ${floodLine}.`
+      : `The nearest lake is ${lakeLine}. The nearest known flood spot is ${floodLine}.`}</p>
+    <p style="margin:4px 0" class="muted">${esc(T.nearDrain)}: ${drainLine} · ${esc(T.nearWard)}: ${wardLine}${ctx.ns ? ` · ${esc(T.nearDrainArea)}: ${subLine}` : ''}</p>
+  </div>`;
 }
 
 function wireInteractions() {
-  const ids = LAYERS.filter(L => loaded.has(L.id) && L.kind !== 'raster').map(L => L.id);
   map.on('click', e => {
     if (state.view === 'journey') return;
-    if (state.view === 'explorer') renderNearest(e.lngLat);
-    const { x, y } = e.point, visible = ids.filter(id => map.getLayoutProperty(id, 'visibility') === 'visible');
-    const hits = map.queryRenderedFeatures([[x - 6, y - 6], [x + 6, y + 6]], { layers: visible });
+    if (state.view === 'start' && startHandle) {
+      startHandle.showResultFor(e.lngLat, { updateHash: true });
+      return;
+    }
+    let ctx = null;
+    if (state.view === 'explorer') {
+      ctx = nearestContext(e.lngLat);
+      renderNearest(ctx);
+    }
+    const { x, y } = e.point;
+    const visible = LAYERS.filter(L => loaded.has(L.id) && L.kind !== 'raster' && map.getLayoutProperty(L.id, 'visibility') === 'visible').map(L => L.id);
+    const hits = visible.length ? map.queryRenderedFeatures([[x - 6, y - 6], [x + 6, y + 6]], { layers: visible }) : [];
     if (!hits.length) {
       if (state.view === 'explorer') { clearTrace(); panel.querySelector('#detail').innerHTML = ''; }
       return;
     }
-    hits.sort((a, b) => KIND_RANK[LAYERS.find(l => l.id === a.layer.id).kind] - KIND_RANK[LAYERS.find(l => l.id === b.layer.id).kind]);
-    const hit = hits[0], L = LAYERS.find(x => x.id === hit.layer.id);
+    hits.sort((a, b) => KIND_RANK[LAYER_BY_ID.get(a.layer.id).kind] - KIND_RANK[LAYER_BY_ID.get(b.layer.id).kind]);
+    const hit = hits[0], L = LAYER_BY_ID.get(hit.layer.id);
     const box = panel.querySelector('#detail') ?? panel;
     if (state.view === 'explorer' && L.id === 'rivers') return traceReach(hit);
     if (state.view === 'explorer' && L.id === 'watersheds') return selectWatershed(hit, includeUp);
     clearTrace();
-    box.innerHTML = featureCard(L, hit.properties);
+    box.innerHTML = featureCard(L, hit.properties, ctx, state.lang);
     box.querySelector('#feat-ward-png')?.addEventListener('click', () => downloadWardCard({
       ward: hit.properties.name,
       water_drain: hit.properties.water_complaints,
@@ -382,32 +673,41 @@ function wireInteractions() {
       corporation: hit.properties.corporation || 'BBMP / GBA',
     }));
   });
-  ids.forEach(id => { map.on('mouseenter', id, () => (map.getCanvas().style.cursor = 'pointer')); map.on('mouseleave', id, () => (map.getCanvas().style.cursor = '')); });
 }
 
-// ---- search ----------------------------------------------------------------------------------
+// ---- map search (fuzzy & bilingual over loaded layers) --------------------------------------
 const search = document.getElementById('search'), res = document.getElementById('search-results');
-function centre(g) {
-  const pts = []; (function walk(c) { typeof c[0] === 'number' ? pts.push(c) : c.forEach(walk); })(g.coordinates);
-  return [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length];
-}
 search.oninput = () => {
-  const q = search.value.trim().toLowerCase(); res.innerHTML = '';
+  const T = I18N[state.lang];
+  const q = search.value.trim(); res.innerHTML = '';
   if (q.length < 2) { res.hidden = true; return; }
-  const hits = [];
+  const scored = [];
   for (const L of LAYERS) {
     const fc = loaded.get(L.id);
     if (!fc || !fc.features) continue;
     for (const f of fc.features) {
       const n = f.properties?.name || f.properties?.Name || f.properties?.ward;
-      if (n && String(n).toLowerCase().includes(q)) hits.push({ n, L, f });
-      if (hits.length >= 12) break;
+      if (!n) continue;
+      const sc = fuzzyMatchScore(q, n);
+      if (sc > 0) scored.push({ n, L, f, sc: sc + (L.id === 'wards' ? 5 : 0) });
     }
-    if (hits.length >= 12) break;
   }
+  scored.sort((a, b) => b.sc - a.sc);
+  const hits = scored.slice(0, 12);
   res.hidden = false;
-  res.innerHTML = hits.length ? hits.map((h, i) => `<li data-i="${i}">${esc(h.n)} <small>${esc(h.L.name)}</small></li>`).join('') : '<li><small>No matches in the loaded layers</small></li>';
-  res.onclick = e => { const li = e.target.closest('li[data-i]'); if (!li) return; const h = hits[+li.dataset.i]; map.flyTo({ center: centre(h.f.geometry), zoom: 13 }); res.hidden = true; };
+  res.innerHTML = hits.length
+    ? hits.map((h, i) => `<li data-i="${i}" role="option" tabindex="0">${esc(stripWardNum(h.n) || h.n)} <small>${esc(h.L.name)}</small></li>`).join('')
+    : `<li role="option"><small>${esc(T.searchEmpty)}</small></li>`;
+  const pick = i => {
+    const h = hits[i];
+    if (!h) return;
+    const [lng, lat] = interiorPoint(h.f.geometry);
+    map.flyTo({ center: [lng, lat], zoom: 13 });
+    res.hidden = true;
+    if (state.view === 'start' && startHandle) startHandle.showResultFor({ lng, lat }, { customPlace: h.n, updateHash: true });
+  };
+  res.onclick = e => { const li = e.target.closest('li[data-i]'); if (li) pick(+li.dataset.i); };
+  res.onkeydown = e => { if (e.key === 'Enter') { const li = e.target.closest('li[data-i]'); if (li) pick(+li.dataset.i); } };
 };
 
 document.getElementById('whole').onclick = () => map.fitBounds(BOUNDS, { padding: 30, pitch: 0, bearing: 0 });

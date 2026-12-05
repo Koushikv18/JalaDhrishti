@@ -103,12 +103,25 @@ cd web && python3 -m http.server 8000
 
 Then open **http://localhost:8000** in your browser.
 
-### 3. End-to-End Verification (Optional)
-Requires `playwright` (with Chromium installed) and `npm` (for local caching of MapLibre/Chart.js in temp):
+### 3. Tests (Model, Plan Generator, and E2E)
+Requires `playwright` (with Chromium installed) and Node.js (`web/js/model.js` and `web/js/plan.js` unit tests run cleanly via Node):
 
 ```powershell
+.\.venv\Scripts\python.exe tests\model_test.py
+.\.venv\Scripts\python.exe tests\plan_test.py
 .\.venv\Scripts\python.exe tests\e2e.py
 ```
+
+---
+
+## Plan generator
+
+Inside the **AQUA CASCADE** Simulator (`web/js/plan.js` backed by `web/js/model.js`), the **Plan Generator** turns the single-fix ranking into a budget-, crew-, and deadline-constrained schedule:
+
+- **Inputs:** Rainfall depth (slider or live forecast), total budget (`Rs lakh`), monsoon deadline (`days`), working days per week, weather/access loss (`%`), crew counts per type (`desilting_crew`, `civil_crew`, `enforcement_team`, `lake_contractor`), optional priority weights for vulnerable/flood-prone layers, sub-basin balance toggle, and pin/exclude overrides across 333 candidates (`41` in-valley lost lakes from `lakes_lost.geojson`, `285` points from `bottlenecks.geojson`, `7` encroached reaches from `typology.geojson` in `web/data/interventions.json`).
+- **Optimisation algorithm:** Applies pinned items first, then greedily adds the highest overflow-avoided-per-lakh intervention (or prerequisite bundle, e.g. encroachment removal before dependent structural work) that fits remaining budget, crew availability, lead times, and the deadline, re-running `runWaterBalance()` down the reach DAG at every step. Compares the result against two baselines (`"most bottlenecks first"` and average of `200` seeded random feasible plans, seed `42`), sweeps budget from `0` to `2×`, flags downstream overflow increases, names the binding constraint in plain language, and exports CSV (`rank,type,name,lat,lon,reach,cost,crew,start_day,end_day,overflow_avoided_ML`) and printable one-page plans.
+- **Placeholder assumptions:** Every cost, crew-day duration, lead time, and reach channel capacity constant lives in editable `web/data/assumptions.json` (`placeholder: replace with BBMP schedule of rates or ward engineer input`) and is badged **`placeholder`** in the UI.
+- **Limits:** Uncalibrated 1D SCS-CN + placeholder capacity water-balance screening model (not a 2D calibrated hydrodynamic flood model); costs and durations are illustrative placeholders until replaced by BBMP schedule of rates or ward engineer inputs.
 
 ---
 
@@ -125,11 +138,13 @@ JalaDhrishti/
 │   └── run_all.sh           # Shell wrapper for build_vrishabhavati.py
 ├── web/
 │   ├── index.html           # App shell and navigation views
-│   ├── css/app.css          # Styling
-│   ├── js/                  # main.js, data.js, layers.js, panels.js, story.js
+│   ├── css/app.css          # Styling (including @media print one-page plan)
+│   ├── js/                  # main.js, model.js, plan.js, data.js, layers.js, panels.js, story.js
 │   ├── img/                 # App logos and icons
-│   └── data/                # Generated GeoJSONs, JSONs, and raster PNG overlays
+│   └── data/                # Generated GeoJSONs, interventions.json, assumptions.json, JSONs, PNGs
 ├── tests/
+│   ├── model_test.py        # Unit tests for web/js/model.js water-balance physics
+│   ├── plan_test.py         # Unit tests for web/js/plan.js optimiser & scheduler
 │   └── e2e.py               # Headless Chromium smoke test
 └── README.md
 ```

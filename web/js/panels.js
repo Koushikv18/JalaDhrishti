@@ -1,5 +1,5 @@
-// Side-panel content shared by views: rainfall & grievance review, feature cards, reach/watershed cards.
-import { loadJSON, esc, fmt } from './data.js';
+// Shared UI panels: Start here, Rain & Complaints, plain feature cards, and What-if-it-rains simulator.
+import { loadJSON, esc, fmt, pl, normWardName, stripWardNum, ptInGeom, minDistKm, interiorPoint, fuzzyMatchScore, nearestFeature } from './data.js';
 import { scsRunoffMm, buildCascadeGraph, simulateCascade, aggregateInterventions } from './model.js';
 import {
   buildInterventionCatalogue, optimisePlan, runBaselines, runBudgetSweep,
@@ -12,7 +12,7 @@ const charts = [];
 export const track = c => (charts.push(c), c);
 export function destroyCharts() { while (charts.length) charts.pop().destroy(); }
 
-export function barChart(canvas, labels, values, { label, color = '#2b6f9e', highlight = null, hiColor = '#c47f17', unit = 'mm' } = {}) {
+export function barChart(canvas, labels, values, { label, color = '#1c5d8c', highlight = null, hiColor = '#9e5a00', unit = 'mm' } = {}) {
   const c = new Chart(canvas, {
     type: 'bar',
     data: { labels, datasets: [{ label, data: values, backgroundColor: labels.map(l => (l === highlight ? hiColor : color)) }] },
@@ -22,50 +22,495 @@ export function barChart(canvas, labels, values, { label, color = '#2b6f9e', hig
   return c;
 }
 
-export async function renderReview(el) {
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const scrollAnim = () => (reduceMotion() ? 'auto' : 'smooth');
+
+export function extractWardCode(wardName) {
+  const m = String(wardName || '').match(/^(\d+)\s*-/);
+  if (m) return m[1];
+  return normWardName(wardName).replace(/\s+/g, '-');
+}
+
+const START_COPY = {
+  en: {
+    headline: 'Is my area at risk of flooding?',
+    sub: 'Check any Bengaluru street or ward in the Vrishabhavati valley in two taps.',
+    locBtn: '📍 Use my location',
+    locPrivacy: 'Only used on your phone to find your ward; nothing is uploaded.',
+    locGoBtn: 'Share location now',
+    locFinding: 'Finding your location…',
+    locDenied: 'Location permission was blocked. No problem — search your area below or tap anywhere on the map.',
+    locTimeout: 'Location check timed out indoors. Please search your area below or tap the map.',
+    locNoGps: 'Location is unavailable on this device. Search your area below or tap the map instead.',
+    tapBtn: '🗺️ Tap a spot on the map',
+    tapHint: 'Tap anywhere on the map on the left (or above on phones) to see your flood risk card.',
+    searchPh: 'Type area or ward (e.g. Kengeri, Chikkalasandra)…',
+    searchEmpty: 'No match, try a nearby area like Kengeri, Rajajinagara, or Peenya.',
+    tryLabel: 'Quick check:',
+    meterLow: '● Lower',
+    meterMed: '◆ Medium',
+    meterHigh: '▲ High',
+    highBadge: '▲ High chance of street waterlogging',
+    medBadge: '◆ Medium chance of street waterlogging',
+    lowBadge: '● Lower chance of street waterlogging',
+    outBadge: 'Outside valley map',
+    highSent: 'Water can collect quickly on streets here during heavy rain because several local problems overlap.',
+    medSent: 'Moderate risk: certain low spots or choked drains can flood roads in a heavy downpour.',
+    lowSent: 'Lower overall ward risk, though a single blocked street drain can still cause local puddles.',
+    estNote: 'This is an estimate from maps and surveys, not an official flood warning. Validation showed the risk score does not match civic complaint counts.',
+    whyTitle: 'Why we say this',
+    doTitle: 'What you can do',
+    doList: [
+      'Call Bengaluru helpline 1533 if drains are blocked or water is rising.',
+      'Call 112 right away if anyone is in danger or water enters homes.',
+      'Keep drain grates near your gate clear of leaves and plastic.',
+      'Park two-wheelers and cars on higher ground before a heavy storm.',
+    ],
+    waBtn: '💬 Share on WhatsApp',
+    copyBtn: '🔗 Copy link',
+    copiedBtn: '✓ Link copied',
+    call1533: '📞 Call 1533',
+    call112: '🚨 Call 112',
+    againBtn: '🔍 Check another place',
+    waMsg: (ward, tier, url) => `JalaDrishti flood check for ${ward}: ${tier}. Check details (map estimate): ${url}`,
+    bFloodNear: (n, d) => n > 0
+      ? `${n} known flood ${pl(n, 'spot has', 'spots have')} been recorded within 1.5 km (nearest is ${d} m away).`
+      : `No official flood hotspot near this point (nearest mapped flood spot is ${d} m away).`,
+    bBneckNear: n => n > 0
+      ? `${n} blocked drain ${pl(n, 'spot', 'spots')} (silt, waste or past flooding) found within 1.5 km.`
+      : 'No field-audited blocked drain spot found right beside this point.',
+    bLostLakes: n => n > 0
+      ? `${n} former lake ${pl(n, 'bed', 'beds')} within 1.5 km ${pl(n, 'has', 'have')} been lost or built over, removing natural water storage.`
+      : 'No lost lake bed recorded near this spot.',
+    bBuilt: p => `${p}% of ground here is covered by buildings and roads, leaving less soil to soak up rain.`,
+    bComp: n => n > 0
+      ? `Residents filed ${n} water and drain ${pl(n, 'complaint', 'complaints')} here between Jan and Jun 2025.`
+      : 'Few civic water complaints recorded in this ward between Jan and Jun 2025.',
+    outTitle: 'This spot is outside the Vrishabhavati valley',
+    outBody: 'Our drain and lake surveys cover western and south-western Bengaluru. Tap inside the orange border or pick an area below:',
+    simJumpBtn: 'Test what happens if it rains →',
+    nextHeading: 'More ways to explore',
+    cards: [
+      { view: 'journey', title: 'The Story', sub: '6 short chapters explaining why Bengaluru streets flood' },
+      { view: 'cascade', title: 'What if it rains?', sub: 'Compare normal, heavy, and extreme storms + top fixes' },
+      { view: 'explorer', title: 'Explore the map', sub: 'Tap anywhere for nearest lake, drain and flood spot' },
+    ],
+    chips: [
+      { key: 'Kengeri', label: 'Kengeri' },
+      { key: 'Rajajinagara', label: 'Rajajinagara' },
+      { key: 'Peenya', label: 'Peenya' },
+      { key: 'Chikkalasandra', label: 'Chikkalasandra' },
+    ],
+    yourSpot: 'Your current spot',
+  },
+  kn: {
+    headline: 'ನನ್ನ ಪ್ರದೇಶದಲ್ಲಿ ಪ್ರವಾಹದ ಅಪಾಯವಿದೆಯೇ?',
+    sub: 'ವೃಷಭಾವತಿ ಕಣಿವೆಯ ಯಾವುದೇ ಬೀದಿ ಅಥವಾ ವಾರ್ಡ್ ಸ್ಥಿತಿಯನ್ನು ಎರಡೇ ಹಂತದಲ್ಲಿ ಪರಿಶೀಲಿಸಿ.',
+    locBtn: '📍 ನನ್ನ ಸ್ಥಳ ಬಳಸಿ',
+    locPrivacy: 'ನಿಮ್ಮ ವಾರ್ಡ್ ಹುಡುಕಲು ಮಾತ್ರ ನಿಮ್ಮ ಫೋನ್‌ನಲ್ಲಿ ಬಳಸಲಾಗುತ್ತದೆ; ಯಾವುದೇ ಮಾಹಿತಿ ಅಪ್‌ಲೋಡ್ ಆಗುವುದಿಲ್ಲ.',
+    locGoBtn: 'ಈಗ ಸ್ಥಳ ಹಂಚಿಕೊಳ್ಳಿ',
+    locFinding: 'ನಿಮ್ಮ ಸ್ಥಳವನ್ನು ಹುಡುಕಲಾಗುತ್ತಿದೆ…',
+    locDenied: 'ಸ್ಥಳ ಅನುಮತಿ ನಿರಾಕರಿಸಲಾಗಿದೆ. ಚಿಂತಿಸಬೇಡಿ — ಕೆಳಗೆ ನಿಮ್ಮ ಏರಿಯಾ ಹುಡುಕಿ ಅಥವಾ ನಕ್ಷೆಯ ಮೇಲೆ ಒತ್ತಿ.',
+    locTimeout: 'ಸ್ಥಳ ಮಾಹಿತಿ ತಡವಾಯಿತು. ದಯವಿಟ್ಟು ಕೆಳಗೆ ನಿಮ್ಮ ಏರಿಯಾ ಹುಡುಕಿ ಅಥವಾ ನಕ್ಷೆ ಒತ್ತಿ.',
+    locNoGps: 'ಈ ಸಾಧನದಲ್ಲಿ ಲೊಕೇಶನ್ ಲಭ್ಯವಿಲ್ಲ. ಕೆಳಗೆ ಹುಡುಕಿ ಅಥವಾ ನಕ್ಷೆ ಒತ್ತಿ.',
+    tapBtn: '🗺️ ನಕ್ಷೆಯಲ್ಲಿ ಸ್ಥಳ ಒತ್ತಿ',
+    tapHint: 'ಸ್ಥಳೀಯ ಅಪಾಯ ತಿಳಿಯಲು ನಕ್ಷೆಯ ಮೇಲೆ ಎಲ್ಲಿಯಾದರೂ ಒತ್ತಿ.',
+    searchPh: 'ಏರಿಯಾ ಅಥವಾ ವಾರ್ಡ್ ಹೆಸರು ಬರೆಯಿರಿ (ಉದಾ: ಕೆಂಗೇರಿ)…',
+    searchEmpty: 'ಯಾವುದೇ ಫಲಿತಾಂಶವಿಲ್ಲ, ಕೆಂಗೇರಿ, ರಾಜಾಜಿನಗರ ಅಥವಾ ಪೀಣ್ಯ ಪ್ರಯತ್ನಿಸಿ.',
+    tryLabel: 'ತ್ವರಿತ ಪರಿಶೀಲನೆ:',
+    meterLow: '● ಕಡಿಮೆ',
+    meterMed: '◆ ಮಧ್ಯಮ',
+    meterHigh: '▲ ಹೆಚ್ಚು',
+    highBadge: '▲ ಬೀದಿಯಲ್ಲಿ ನೀರು ನಿಲ್ಲುವ ಹೆಚ್ಚು ಅಪಾಯ',
+    medBadge: '◆ ಬೀದಿಯಲ್ಲಿ ನೀರು ನಿಲ್ಲುವ ಮಧ್ಯಮ ಅಪಾಯ',
+    lowBadge: '● ತುಲನಾತ್ಮಕವಾಗಿ ಕಡಿಮೆ ಅಪಾಯ',
+    outBadge: 'ಕಣಿವೆ ಗಡಿಯ ಹೊರಗೆ',
+    highSent: 'ಭಾರಿ ಮಳೆಯಲ್ಲಿ ಇಲ್ಲಿನ ರಸ್ತೆಗಳಲ್ಲಿ ನೀರು ಬೇಗನೆ ನಿಲ್ಲುವ ಸಾಧ್ಯತೆ ಹೆಚ್ಚಿದೆ.',
+    medSent: 'ಮಧ್ಯಮ ಅಪಾಯ: ಭಾರಿ ಮಳೆಯಲ್ಲಿ ತಗ್ಗು ಪ್ರದೇಶಗಳು ಅಥವಾ ಕಟ್ಟಿದ ಕಾಲುವೆ ಬಳಿ ನೀರು ನಿಲ್ಲಬಹುದು.',
+    lowSent: 'ವಾರ್ಡ್ ಮಟ್ಟದಲ್ಲಿ ಕಡಿಮೆ ಅಪಾಯವಿದೆ, ಆದರೂ ಬೀದಿ ಕಾಲುವೆ ಕಟ್ಟಿಕೊಂಡರೆ ನೀರು ನಿಲ್ಲಬಹುದು.',
+    estNote: 'ಇದು ನಕ್ಷೆ ಮತ್ತು ಸಮೀಕ್ಷೆಯ ಅಂದಾಜು, ಅಧಿಕೃತ ಪ್ರವಾಹ ಎಚ್ಚರಿಕೆಯಲ್ಲ. ನಾಗರಿಕ ದೂರುಗಳ ಸಂಖ್ಯೆಗೆ ಈ ಅಂಕ ನೇರವಾಗಿ ಹೊಂದಿಕೆಯಾಗಿಲ್ಲ.',
+    whyTitle: 'ಇದಕ್ಕೆ ಕಾರಣಗಳು',
+    doTitle: 'ನೀವು ಏನು ಮಾಡಬಹುದು',
+    doList: [
+      'ಕಾಲುವೆ ಕಟ್ಟಿಕೊಂಡಿದ್ದರೆ ಅಥವಾ ನೀರು ನಿಂತರೆ ಬೆಂಗಳೂರು 1533 ಸಹಾಯವಾಣಿಗೆ ಕರೆ ಮಾಡಿ.',
+      'ತುರ್ತು ಅಪಾಯವಿದ್ದರೆ ತಕ್ಷಣ 112 ಗೆ ಕರೆ ಮಾಡಿ.',
+      'ಮನೆ ಮುಂದಿನ ಕಾಲುವೆ ಗ್ರೇಟಿಂಗ್‌ನಲ್ಲಿ ಎಲೆ ಮತ್ತು ಪ್ಲಾಸ್ಟಿಕ್ ಸೇರದಂತೆ ನೋಡಿಕೊಳ್ಳಿ.',
+      'ಭಾರಿ ಮಳೆಗೆ ಮುನ್ನ ವಾಹನಗಳನ್ನು ಎತ್ತರದ ಜಾಗದಲ್ಲಿ ನಿಲ್ಲಿಸಿ.',
+    ],
+    waBtn: '💬 WhatsApp ಮೂಲಕ ಹಂಚಿ',
+    copyBtn: '🔗 ಲಿಂಕ್ ನಕಲಿಸಿ',
+    copiedBtn: '✓ ಲಿಂಕ್ ನಕಲಿಸಲಾಗಿದೆ',
+    call1533: '📞 1533 ಗೆ ಕರೆ',
+    call112: '🚨 112 ತುರ್ತು ಕರೆ',
+    againBtn: '🔍 ಬೇರೆ ಸ್ಥಳ ಪರಿಶೀಲಿಸಿ',
+    waMsg: (ward, tier, url) => `${ward} ಪ್ರವಾಹ ಅಂದಾಜು (${tier}) — JalaDrishti: ${url}`,
+    bFloodNear: (n, d) => n > 0
+      ? (n === 1 ? `1.5 ಕಿಮೀ ಒಳಗೆ 1 ಪ್ರವಾಹ ಪೀಡಿತ ತಾಣ ದಾಖಲಾಗಿದೆ (ಹತ್ತಿರದ್ದು ${d} ಮೀ ದೂರ).` : `1.5 ಕಿಮೀ ಒಳಗೆ ${n} ಪ್ರವಾಹ ಪೀಡಿತ ತಾಣಗಳು ದಾಖಲಾಗಿವೆ (ಹತ್ತಿರದ್ದು ${d} ಮೀ ದೂರ).`)
+      : `ಸಮೀಪದಲ್ಲಿ ಪ್ರವಾಹ ತಾಣ ದಾಖಲಾಗಿಲ್ಲ (ಹತ್ತಿರದ್ದು ${d} ಮೀ ದೂರ).`,
+    bBneckNear: n => n > 0
+      ? (n === 1 ? '1.5 ಕಿಮೀ ಒಳಗೆ 1 ಕಾಲುವೆ ತಡೆ ಕಂಡುಬಂದಿದೆ.' : `1.5 ಕಿಮೀ ಒಳಗೆ ${n} ಕಾಲುವೆ ತಡೆಗಳು ಕಂಡುಬಂದಿವೆ.`)
+      : 'ಈ ಸ್ಥಳದ ಪಕ್ಕದಲ್ಲಿ ಕಾಲುವೆ ತಡೆ ದಾಖಲಾಗಿಲ್ಲ.',
+    bLostLakes: n => n > 0
+      ? (n === 1 ? '1.5 ಕಿಮೀ ಒಳಗೆ 1 ಹಳೆಯ ಕೆರೆ ಜಾಗ ಕಣ್ಮರೆಯಾಗಿದೆ.' : `1.5 ಕಿಮೀ ಒಳಗೆ ${n} ಹಳೆಯ ಕೆರೆ ಜಾಗಗಳು ಕಣ್ಮರೆಯಾಗಿವೆ.`)
+      : 'ಈ ಸ್ಥಳದ ಬಳಿ ಮುಚ್ಚಿದ ಕೆರೆ ದಾಖಲಾಗಿಲ್ಲ.',
+    bBuilt: p => `ಇಲ್ಲಿನ ${p}% ಭೂಮಿ ಕಟ್ಟಡಗಳು ಮತ್ತು ರಸ್ತೆಗಳಿಂದ ಆವೃತವಾಗಿದೆ.`,
+    bComp: n => n > 0
+      ? (n === 1 ? 'ಜನವರಿ–ಜೂನ್ 2025ರಲ್ಲಿ ಇಲ್ಲಿ 1 ನೀರು/ಕಾಲುವೆ ದೂರು ದಾಖಲಾಗಿದೆ.' : `ಜನವರಿ–ಜೂನ್ 2025ರಲ್ಲಿ ಇಲ್ಲಿ ${n} ನೀರು/ಕಾಲುವೆ ದೂರುಗಳು ದಾಖಲಾಗಿವೆ.`)
+      : 'ಜನವರಿ–ಜೂನ್ 2025ರಲ್ಲಿ ಈ ವಾರ್ಡ್‌ನಲ್ಲಿ ಕಡಿಮೆ ದೂರುಗಳು ದಾಖಲಾಗಿವೆ.',
+    outTitle: 'ಈ ಸ್ಥಳ ವೃಷಭಾವತಿ ಕಣಿವೆಯ ಹೊರಗಿದೆ',
+    outBody: 'ನಮ್ಮ ವಿವರವಾದ ಮಾಹಿತಿ ಪಶ್ಚಿಮ ಮತ್ತು ನೈಋತ್ಯ ಬೆಂಗಳೂರನ್ನು ಮಾತ್ರ ಒಳಗೊಂಡಿದೆ. ಕಿತ್ತಳೆ ಗಡಿಯೊಳಗೆ ಒತ್ತಿ ಅಥವಾ ಕೆಳಗಿನ ಏರಿಯಾ ನೋಡಿ:',
+    simJumpBtn: 'ಮಳೆ ಬಂದರೆ ಏನಾಗುತ್ತದೆ ನೋಡಿ →',
+    nextHeading: 'ಇನ್ನಷ್ಟು ನೋಡಿ',
+    cards: [
+      { view: 'journey', title: 'ಕಣಿವೆ ಕಥೆ', sub: 'ಬೆಂಗಳೂರಿನಲ್ಲಿ ಪ್ರವಾಹ ಏಕೆ ಬರುತ್ತದೆ (6 ಚಿಕ್ಕ ಅಧ್ಯಾಯಗಳು)' },
+      { view: 'cascade', title: 'ಮಳೆ ಬಂದರೆ?', sub: 'ಸಾಮಾನ್ಯ, ಭಾರಿ ಮತ್ತು ಅತಿವೃಷ್ಟಿ ಮಳೆ ಪರೀಕ್ಷೆ' },
+      { view: 'explorer', title: 'ನಕ್ಷೆ ನೋಡಿ', sub: 'ಹತ್ತಿರದ ಕೆರೆ, ಕಾಲುವೆ ಮತ್ತು ಪ್ರವಾಹ ಸ್ಥಳ ಹುಡುಕಿ' },
+    ],
+    chips: [
+      { key: 'Kengeri', label: 'ಕೆಂಗೇರಿ' },
+      { key: 'Rajajinagara', label: 'ರಾಜಾಜಿನಗರ' },
+      { key: 'Peenya', label: 'ಪೀಣ್ಯ' },
+      { key: 'Chikkalasandra', label: 'ಚಿಕ್ಕಲ್ಲಸಂದ್ರ' },
+    ],
+    yourSpot: 'ನಿಮ್ಮ ಪ್ರಸ್ತುತ ಸ್ಥಳ',
+  },
+};
+
+function assessPoint(lngLat, loaded) {
+  const pt = [lngLat.lng, lngLat.lat];
+  const basinFC = loaded.get('basin');
+  const wardsFC = loaded.get('wards');
+  const nw = nearestFeature(pt, wardsFC, true);
+  const inBasin = Boolean((basinFC?.features ?? []).some(f => ptInGeom(pt, f.geometry)));
+  const wardP = nw?.inside ? nw.f.properties : null;
+  const inVrish = inBasin || Boolean(wardP?.in_vrishabhavati);
+
+  if (!inVrish) {
+    return { outside: true, pt, wardName: wardP?.name || null };
+  }
+
+  const floodFC = loaded.get('flood_prone');
+  const bneckFC = loaded.get('bottlenecks');
+  const lostFC = loaded.get('lakes_lost');
+
+  const countNear = (fc, km = 1.5) => {
+    let n = 0;
+    for (const f of fc?.features ?? []) {
+      if (minDistKm(pt, f.geometry) <= km) n++;
+    }
+    return n;
+  };
+  const nearFlood = countNear(floodFC, 1.5);
+  const nfObj = nearestFeature(pt, floodFC);
+  const nearBneck = countNear(bneckFC, 1.5);
+  const nearLost = countNear(lostFC, 1.5);
+
+  const score = wardP?.local_risk_index ?? 30;
+  const tier = score >= 50 ? 'high' : score >= 30 ? 'med' : 'low';
+  return {
+    outside: false,
+    pt,
+    wardP,
+    wardName: wardP?.name || 'Vrishabhavati corridor',
+    score,
+    tier,
+    nearFlood,
+    nearestFloodM: nfObj ? Math.round(nfObj.distKm * 1000) : null,
+    nearBneck,
+    nearLost,
+    builtPct: wardP?.built_up_pct ?? null,
+    complaints: wardP?.water_complaints ?? 0,
+  };
+}
+
+export function resolveWardFeature(chipKey, wardsFC) {
+  const target = normWardName(chipKey);
+  const feats = wardsFC?.features ?? [];
+  const exact = feats.filter(f => normWardName(f.properties?.name) === target);
+  const pick = exact.find(f => f.properties?.in_vrishabhavati) || exact[0] || feats.find(f => normWardName(f.properties?.name).includes(target));
+  if (!pick) return null;
+  const [lng, lat] = interiorPoint(pick.geometry);
+  return { feature: pick, wardName: pick.properties.name, lng, lat };
+}
+
+export function renderStart(el, { loaded, map, lang = 'en', onNavigate, panelEl, initialSelection = null, onStateChange }) {
+  const T = START_COPY[lang] || START_COPY.en;
+  const wardsFC = loaded.get('wards');
+  const chips = T.chips.map(c => {
+    const resolved = resolveWardFeature(c.key, wardsFC);
+    return resolved ? { ...c, ...resolved } : null;
+  }).filter(Boolean);
+
+  el.innerHTML = `<h2>${esc(T.headline)}</h2>
+    <p class="muted">${esc(T.sub)}</p>
+    <div class="start-actions">
+      <button type="button" id="start-loc-btn" class="btn">${esc(T.locBtn)}</button>
+      <button type="button" id="start-tap-btn" class="btn ghost">${esc(T.tapBtn)}</button>
+    </div>
+    <div class="start-search-wrap">
+      <input id="start-search" class="start-search" type="search" placeholder="${esc(T.searchPh)}" autocomplete="off" aria-label="${esc(T.searchPh)}">
+      <ul id="start-search-res" class="start-results" hidden role="listbox" aria-label="Area search matches"></ul>
+    </div>
+    <div class="chip-row" aria-label="${esc(T.tryLabel)}">
+      <span class="muted" style="align-self:center;font-weight:600">${esc(T.tryLabel)}</span>
+      ${chips.map((c, idx) => `<button type="button" class="chip-btn" data-quick="${idx}" data-ward="${esc(c.wardName)}">${esc(c.label)}</button>`).join('')}
+    </div>
+    <div id="start-status" aria-live="polite"></div>
+    <div id="start-card" aria-live="polite"></div>
+    <h3>${esc(T.nextHeading)}</h3>
+    <div class="jump-cards">
+      ${T.cards.map(c => `<button type="button" class="jump-card" data-jump="${c.view}">
+        <span><b>${esc(c.title)}</b><small>${esc(c.sub)}</small></span>
+        <span aria-hidden="true" style="font-size:20px;font-weight:700">→</span>
+      </button>`).join('')}
+    </div>`;
+
+  const statusBox = el.querySelector('#start-status');
+  const cardBox = el.querySelector('#start-card');
+  const sInput = el.querySelector('#start-search');
+  const sList = el.querySelector('#start-search-res');
+
+  const showResultFor = (lngLat, { customPlace = null, updateHash = true } = {}) => {
+    statusBox.innerHTML = '';
+    const r = assessPoint(lngLat, loaded);
+    onStateChange?.({ lngLat, customPlace, updateHash, outside: r.outside, wardName: r.wardName });
+    map.flyTo({ center: [lngLat.lng, lngLat.lat], zoom: Math.max(map.getZoom(), 13), duration: reduceMotion() ? 0 : 700 });
+
+    if (r.outside) {
+      cardBox.innerHTML = `<div class="start-result" role="region" aria-labelledby="start-res-heading">
+        <span class="risk-pill out">${esc(T.outBadge)}</span>
+        <h3 id="start-res-heading" tabindex="-1" style="margin-top:8px">${esc(customPlace || r.wardName || T.outTitle)}</h3>
+        <p>${esc(T.outBody)}</p>
+        <div class="chip-row">
+          ${chips.slice(0, 3).map((c, idx) => `<button type="button" class="chip-btn try-inside" data-quick="${idx}">${esc(c.label)}</button>`).join('')}
+        </div>
+        <p style="margin-top:8px"><button type="button" id="start-again-btn" class="btn ghost">${esc(T.againBtn)}</button></p>
+      </div>`;
+      cardBox.querySelectorAll('.try-inside').forEach(b => {
+        b.onclick = () => {
+          const c = chips[+b.dataset.quick];
+          if (c) showResultFor({ lng: c.lng, lat: c.lat }, { customPlace: c.wardName, updateHash: true });
+        };
+      });
+    } else {
+      if (updateHash && r.wardP?.name) {
+        const wCode = extractWardCode(r.wardP.name);
+        if (location.hash !== `#ward=${encodeURIComponent(wCode)}`) {
+          history.replaceState(null, '', `#ward=${encodeURIComponent(wCode)}`);
+        }
+      }
+      const badgeTxt = r.tier === 'high' ? T.highBadge : r.tier === 'med' ? T.medBadge : T.lowBadge;
+      const meterShort = r.tier === 'high' ? T.meterHigh : r.tier === 'med' ? T.meterMed : T.meterLow;
+      const sentTxt = r.tier === 'high' ? T.highSent : r.tier === 'med' ? T.medSent : T.lowSent;
+      const bullets = [
+        T.bFloodNear(r.nearFlood, r.nearestFloodM ?? '–'),
+        T.bBneckNear(r.nearBneck),
+        T.bLostLakes(r.nearLost),
+        r.builtPct != null ? T.bBuilt(r.builtPct) : null,
+        T.bComp(r.complaints),
+      ].filter(Boolean).slice(0, 4);
+
+      const shareUrl = (() => {
+        const u = new URL(location.href);
+        if (r.wardP?.name) u.hash = `ward=${encodeURIComponent(extractWardCode(r.wardP.name))}`;
+        return u.toString();
+      })();
+      const waHref = `https://wa.me/?text=${encodeURIComponent(T.waMsg(r.wardName, meterShort, shareUrl))}`;
+
+      cardBox.innerHTML = `<div class="start-result" role="region" aria-labelledby="start-res-heading">
+        <span class="risk-pill ${r.tier}">${esc(badgeTxt)}</span>
+        <div class="risk-meter" role="img" aria-label="${esc(badgeTxt)}">
+          <div class="meter-seg low ${r.tier === 'low' ? 'active' : ''}">${esc(T.meterLow)}</div>
+          <div class="meter-seg med ${r.tier === 'med' ? 'active' : ''}">${esc(T.meterMed)}</div>
+          <div class="meter-seg high ${r.tier === 'high' ? 'active' : ''}">${esc(T.meterHigh)}</div>
+        </div>
+        <h3 id="start-res-heading" tabindex="-1">${esc(customPlace && normWardName(customPlace) !== normWardName(r.wardName) ? `${customPlace} · ${r.wardName}` : r.wardName)}</h3>
+        <p>${esc(sentTxt)}</p>
+        <p class="muted" style="margin-top:4px">${esc(T.estNote)}</p>
+        <h3 style="margin-bottom:4px">${esc(T.whyTitle)}</h3>
+        <ul>${bullets.map(b => `<li>${esc(b)}</li>`).join('')}</ul>
+        <h3 style="margin-bottom:4px">${esc(T.doTitle)}</h3>
+        <ul>${T.doList.map(d => `<li>${esc(d)}</li>`).join('')}</ul>
+        <div class="action-grid">
+          <a class="btn call" href="tel:1533">${esc(T.call1533)}</a>
+          <a class="btn ghost" href="tel:112">${esc(T.call112)}</a>
+          <a class="btn wa" href="${esc(waHref)}" target="_blank" rel="noopener noreferrer">${esc(T.waBtn)}</a>
+          <button type="button" id="start-copy-btn" class="btn ghost">${esc(T.copyBtn)}</button>
+        </div>
+        <div class="row" style="margin-bottom:0">
+          <button type="button" id="start-to-sim" class="btn" style="flex:1">${esc(T.simJumpBtn)}</button>
+          <button type="button" id="start-again-btn" class="btn ghost">${esc(T.againBtn)}</button>
+        </div>
+      </div>`;
+
+      cardBox.querySelector('#start-to-sim')?.addEventListener('click', () => onNavigate('cascade'));
+      cardBox.querySelector('#start-copy-btn')?.addEventListener('click', async btn => {
+        const b = btn.currentTarget;
+        try {
+          await navigator.clipboard.writeText(shareUrl);
+        } catch {
+          /* fallback noop if clipboard blocked */
+        }
+        b.textContent = T.copiedBtn;
+        setTimeout(() => { if (b.isConnected) b.textContent = T.copyBtn; }, 2200);
+      });
+    }
+
+    cardBox.querySelector('#start-again-btn')?.addEventListener('click', () => {
+      if (panelEl) panelEl.scrollTo({ top: 0, behavior: scrollAnim() });
+      sInput.value = '';
+      sList.hidden = true;
+      sInput.focus();
+    });
+
+    const cardNode = cardBox.querySelector('.start-result');
+    const headNode = cardBox.querySelector('#start-res-heading');
+    if (cardNode) {
+      cardNode.scrollIntoView({ behavior: scrollAnim(), block: 'start' });
+      headNode?.focus({ preventScroll: true });
+    }
+  };
+
+  el.querySelectorAll('.chip-btn[data-quick]').forEach(btn => {
+    btn.onclick = () => {
+      const c = chips[+btn.dataset.quick];
+      if (c) showResultFor({ lng: c.lng, lat: c.lat }, { customPlace: c.wardName, updateHash: true });
+    };
+  });
+
+  el.querySelector('#start-tap-btn').onclick = () => {
+    statusBox.innerHTML = `<div class="what-box">${esc(T.tapHint)}</div>`;
+    document.getElementById('map')?.focus?.();
+  };
+
+  el.querySelector('#start-loc-btn').onclick = () => {
+    statusBox.innerHTML = `<div class="what-box">
+      <p style="margin:0 0 8px">${esc(T.locPrivacy)}</p>
+      <button type="button" id="start-loc-go" class="btn">${esc(T.locGoBtn)}</button>
+    </div>`;
+    statusBox.querySelector('#start-loc-go').onclick = () => {
+      if (!navigator.geolocation) {
+        statusBox.innerHTML = `<div class="notice">${esc(T.locNoGps)}</div>`;
+        return;
+      }
+      statusBox.innerHTML = `<div class="what-box">${esc(T.locFinding)}</div>`;
+      navigator.geolocation.getCurrentPosition(
+        pos => {
+          showResultFor(
+            { lng: pos.coords.longitude, lat: pos.coords.latitude },
+            { customPlace: T.yourSpot, updateHash: false }
+          );
+        },
+        err => {
+          const msg = err?.code === 1 ? T.locDenied : err?.code === 3 ? T.locTimeout : T.locNoGps;
+          statusBox.innerHTML = `<div class="notice">${esc(msg)}</div>`;
+        },
+        { enableHighAccuracy: false, timeout: 8000 }
+      );
+    };
+  };
+
+  const searchLayers = ['wards', 'lakes_existing', 'lakes_lost', 'flood_prone', 'primary_drains', 'subbasins'];
+  sInput.oninput = () => {
+    const q = sInput.value.trim();
+    sList.innerHTML = '';
+    if (q.length < 2) { sList.hidden = true; return; }
+    const scored = [];
+    for (const lid of searchLayers) {
+      const fc = loaded.get(lid);
+      for (const f of fc?.features ?? []) {
+        const name = f.properties?.name || f.properties?.Name || f.properties?.ward;
+        if (!name) continue;
+        const sc = fuzzyMatchScore(q, name);
+        if (sc > 0) scored.push({ name, lid, f, sc: sc + (lid === 'wards' ? 5 : 0) });
+      }
+    }
+    scored.sort((a, b) => b.sc - a.sc);
+    const hits = scored.slice(0, 10);
+    sList.hidden = false;
+    if (!hits.length) {
+      sList.innerHTML = `<li style="cursor:default"><small>${esc(T.searchEmpty)}</small></li>`;
+      return;
+    }
+    sList.innerHTML = hits.map((h, idx) => `<li data-idx="${idx}" role="option" tabindex="0"><span>${esc(stripWardNum(h.name) || h.name)}</span><small>${h.lid === 'wards' ? 'Ward' : h.lid.replace(/_/g, ' ')}</small></li>`).join('');
+    const pickIdx = idx => {
+      const h = hits[idx];
+      if (!h) return;
+      const [lng, lat] = interiorPoint(h.f.geometry);
+      sInput.value = h.name;
+      sList.hidden = true;
+      showResultFor({ lng, lat }, { customPlace: h.name, updateHash: true });
+    };
+    sList.onclick = e => { const li = e.target.closest('li[data-idx]'); if (li) pickIdx(+li.dataset.idx); };
+    sList.onkeydown = e => { if (e.key === 'Enter') { const li = e.target.closest('li[data-idx]'); if (li) pickIdx(+li.dataset.idx); } };
+  };
+
+  el.querySelectorAll('.jump-card[data-jump]').forEach(btn => {
+    btn.onclick = () => onNavigate(btn.dataset.jump);
+  });
+
+  if (initialSelection?.lngLat) {
+    showResultFor(initialSelection.lngLat, {
+      customPlace: initialSelection.customPlace ?? null,
+      updateHash: Boolean(initialSelection.updateHash),
+    });
+  }
+
+  return { showResultFor };
+}
+
+export async function renderReview(el, lang = 'en') {
   const [rain, gr, wardsFC] = await Promise.all([
     loadJSON('rain_summary.json'),
     loadJSON('grievances_summary.json'),
     loadJSON('wards.geojson'),
   ]);
   if (!rain && !gr) {
-    el.innerHTML = '<div class="notice">Summary files not built yet. Run <code>python pipeline/build_vrishabhavati.py</code>.</div>';
+    el.innerHTML = '<div class="notice">Rain and complaints files could not load. Check your connection and try again.</div>';
     return;
   }
+  const kn = lang === 'kn';
   const rows = rain?.rows || [];
   const elNino = rows.filter(r => r.el_nino === 'Y' && r.total != null);
   const laNina = rows.filter(r => r.la_nina === 'Y' && r.total != null);
   const neutral = rows.filter(r => r.el_nino !== 'Y' && r.la_nina !== 'Y' && r.total != null);
   const avg = arr => (arr.length ? arr.reduce((a, b) => a + b.total, 0) / arr.length : null);
 
-  // Join ward area for per-km2 density ranking
-  const normW = s => String(s || '').toLowerCase().replace(/^\d+\s*-\s*/, '').replace(/\bward\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
-  const wardArea = new Map((wardsFC?.features || []).map(f => [normW(f.properties.name), f.properties.area_km2]));
+  const wardArea = new Map((wardsFC?.features || []).map(f => [normWardName(f.properties.name), f.properties.area_km2]));
   const rankedWards = (gr?.vrish_wards || []).map((w, idx) => {
-    const a = wardArea.get(normW(w.ward));
+    const a = wardArea.get(normWardName(w.ward));
     return { ...w, rank: idx + 1, area_km2: a, per_km2: a ? w.water_drain / a : null };
   });
 
-  el.innerHTML = `<h2>Rain &amp; Grievances Analysis</h2>
-    ${rain ? `<h3>El Niño / La Niña vs Neutral (1901–2025) <span class="badge Observed">Observed</span></h3>
+  el.innerHTML = `<h2>${kn ? 'ಮಳೆ ಮತ್ತು ದೂರುಗಳು' : 'Rain & Complaints'}</h2>
+    <div class="what-box">
+      <b>${kn ? 'ಇಲ್ಲಿ ಏನನ್ನು ನೋಡುತ್ತಿದ್ದೀರಿ?' : 'What am I looking at?'}</b>
+      <p style="margin:4px 0 0">${kn
+        ? 'ಬೆಂಗಳೂರಿನ 125 ವರ್ಷಗಳ ಮಳೆ ಮತ್ತು 2025ರ ಜನವರಿ–ಜೂನ್ ನಾಗರಿಕ ದೂರುಗಳ ಹೋಲಿಕೆ. <b>ಮುಖ್ಯ ಅಂಶ:</b> ಮೇ 2025ರಲ್ಲಿ ಅತಿ ಹೆಚ್ಚು ನೀರು ಮತ್ತು ಕಾಲುವೆ ದೂರುಗಳು (2,113) ದಾಖಲಾಗಿವೆ—ಹೆಚ್ಚಾಗಿ ರಸ್ತೆ ಪಕ್ಕದ ಕಾಲುವೆಗಳು ಮತ್ತು ನಿಂತ ನೀರಿನ ಬಗ್ಗೆ.'
+        : '125 years of Bengaluru rainfall shown next to city civic complaints from Jan–Jun 2025. <b>Key finding:</b> May 2025 brought the sharpest spike in water &amp; drain complaints (2,113 across the city), mostly about street-side drains and standing water.'}</p>
+    </div>
+    ${rain ? `<h3>${kn ? 'ಎಲ್ ನಿನೊ / ಲಾ ನಿನಾ ವರ್ಷಗಳ ಮಳೆ' : 'Does El Niño or La Niña change total yearly rain?'} <span class="badge Observed">${kn ? 'ದಾಖಲಿತ' : 'Measured'}</span></h3>
+      <p class="muted">${kn ? 'ವಾರ್ಷಿಕ ಸರಾಸರಿ ಮಳೆ ಮೂರು ಹವಾಮಾನ ಹಂತಗಳಲ್ಲಿಯೂ ಬಹುತೇಕ ಒಂದೇ ರೀತಿ ಇದೆ (ಸುಮಾರು 980–1,030 ಮಿಮೀ).' : 'Across 1901–2025, total yearly rainfall averages stay close in El Niño, La Niña, and neutral years — sudden heavy days cause street flooding more than the yearly total.'}</p>
       <div class="kpis">
-        <div class="kpi"><b>${fmt(avg(elNino))} mm</b><span>El Niño mean (${elNino.length} yrs)</span></div>
-        <div class="kpi"><b>${fmt(avg(laNina))} mm</b><span>La Niña mean (${laNina.length} yrs)</span></div>
-        <div class="kpi"><b>${fmt(avg(neutral))} mm</b><span>Neutral mean (${neutral.length} yrs)</span></div>
-        <div class="kpi"><b>${fmt(rain.lpa_mm)} mm</b><span>1991–2020 LPA</span></div>
+        <div class="kpi"><b>${fmt(avg(elNino))} mm</b><span>El Niño avg (${elNino.length} yrs)</span></div>
+        <div class="kpi"><b>${fmt(avg(laNina))} mm</b><span>La Niña avg (${laNina.length} yrs)</span></div>
+        <div class="kpi"><b>${fmt(avg(neutral))} mm</b><span>Neutral avg (${neutral.length} yrs)</span></div>
+        <div class="kpi"><b>${fmt(rain.lpa_mm)} mm</b><span>30-year average</span></div>
       </div>
       <div class="chartbox"><canvas id="c-enso"></canvas></div>` : ''}
-    ${gr ? `<h3>Monthly Rain Normal vs 2025 Water/Drain Complaints <span class="badge Derived">Comparison</span></h3>
-      <p class="muted">Jan–Jun 2025 BBMP complaints (${fmt(gr.total_complaints)} total; ${fmt(gr.water_drain_complaints)} water/drain/lake) plotted against 1991–2020 monthly rainfall normal.</p>
+    ${gr ? `<h3>${kn ? 'ತಿಂಗಳ ಮಳೆ ಮತ್ತು 2025ರ ನೀರಿನ ದೂರುಗಳು' : 'Monthly rain vs 2025 water &amp; drain complaints'} <span class="badge Derived">${kn ? 'ಹೋಲಿಕೆ' : 'Comparison'}</span></h3>
+      <p class="muted">${kn
+        ? `${fmt(gr.total_complaints)} ಒಟ್ಟು ದೂರುಗಳಲ್ಲಿ ${fmt(gr.water_drain_complaints)} ನೀರು, ಕಾಲುವೆ ಮತ್ತು ಕೆರೆ ದೂರುಗಳು.`
+        : `Out of ${fmt(gr.total_complaints)} city complaints (Jan–Jun 2025), ${fmt(gr.water_drain_complaints)} were about water, drains, or lakes.`}</p>
       <div class="chartbox"><canvas id="c-gmonth"></canvas></div>
-      <h3>Top water &amp; drain complaint types</h3>
-      <table><thead><tr><th>Category / Sub-category</th><th>Count</th></tr></thead><tbody>
-        ${gr.top_water_subcategories.map(r => `<tr><td>${esc(r.category)} · <small class="muted">${esc(r.sub_category)}</small></td><td>${fmt(r.count)}</td></tr>`).join('')}
+      <h3>${kn ? 'ಜನರು ಏನರ ಬಗ್ಗೆ ಹೆಚ್ಚು ದೂರು ನೀಡಿದ್ದಾರೆ?' : 'What people complained about most'}</h3>
+      <table><thead><tr><th>${kn ? 'ಸಮಸ್ಯೆ' : 'Problem type'}</th><th>${kn ? 'ಸಂಖ್ಯೆ' : 'Complaints'}</th></tr></thead><tbody>
+        ${gr.top_water_subcategories.map(r => `<tr><td>${esc(r.sub_category)} <small class="muted">(${esc(r.category)})</small></td><td><b>${fmt(r.count)}</b></td></tr>`).join('')}
       </tbody></table>
-      <h3>Vrishabhavati Ward Ranking (${rankedWards.length} drain-matched wards)</h3>
-      <p class="muted">Ranked by water/drain complaints; export any ward as a shareable PNG card.</p>
-      <div style="max-height:36vh;overflow:auto"><table><thead><tr><th>#</th><th>Ward</th><th>Water/Drain</th><th>/km²</th><th>Closed</th><th>Card</th></tr></thead><tbody>
-        ${rankedWards.map(w => `<tr><td>${w.rank}</td><td>${esc(w.ward)}</td><td>${fmt(w.water_drain)}</td><td>${w.per_km2 != null ? fmt(w.per_km2, 1) : '–'}</td><td>${fmt(w.closed_pct, 1)}%</td><td><button class="btn ghost ward-png" data-ward="${esc(w.ward)}" data-wd="${w.water_drain}" data-tot="${w.total}" data-cl="${w.closed_pct}" style="padding:2px 7px;font-size:11px">PNG</button></td></tr>`).join('')}
+      <h3>${kn ? `ಕಣಿವೆ ವಾರ್ಡ್‌ಗಳ ಪಟ್ಟಿ (${rankedWards.length})` : `Valley wards with the most water complaints (${rankedWards.length} wards)`}</h3>
+      <p class="muted">${kn ? 'ಯಾವುದೇ ವಾರ್ಡ್‌ಗೆ ಹಂಚಿಕೊಳ್ಳಬಹುದಾದ ಕಾರ್ಡ್ (PNG) ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ.' : 'Tap Save card to download a simple ward summary image you can share.'}</p>
+      <div style="max-height:38vh;overflow:auto"><table><thead><tr><th>#</th><th>${kn ? 'ವಾರ್ಡ್' : 'Ward'}</th><th>${kn ? 'ದೂರುಗಳು' : 'Water'}</th><th>${kn ? 'ಪ್ರತಿ ಕಿಮೀ²' : '/km²'}</th><th>${kn ? 'ಕಾರ್ಡ್' : 'Share'}</th></tr></thead><tbody>
+        ${rankedWards.map(w => `<tr><td>${w.rank}</td><td>${esc(w.ward)}</td><td><b>${fmt(w.water_drain)}</b></td><td>${w.per_km2 != null ? fmt(w.per_km2, 1) : '–'}</td><td><button type="button" class="btn ghost ward-png" data-ward="${esc(w.ward)}" data-wd="${w.water_drain}" data-tot="${w.total}" data-cl="${w.closed_pct}" style="min-height:44px;padding:6px 10px;font-size:.82rem">${kn ? 'ಕಾರ್ಡ್ ಉಳಿಸಿ' : 'Save card'}</button></td></tr>`).join('')}
       </tbody></table></div>` : ''}`;
 
   el.querySelectorAll('.ward-png').forEach(btn => {
@@ -79,7 +524,7 @@ export async function renderReview(el) {
 
   destroyCharts();
   if (rain) {
-    barChart(el.querySelector('#c-enso'), ['El Niño', 'Neutral', 'La Niña', '1991–2020 LPA'], [avg(elNino), avg(neutral), avg(laNina), rain.lpa_mm], { label: 'mm/yr', color: '#2b6f9e' });
+    barChart(el.querySelector('#c-enso'), ['El Niño', 'Neutral', 'La Niña', '30-yr average'], [avg(elNino), avg(neutral), avg(laNina), rain.lpa_mm], { label: 'mm/yr', color: '#1c5d8c' });
   }
   if (gr && rain) {
     const rainJanJun = rain.monthly_normal_mm.slice(0, gr.months.length);
@@ -87,15 +532,15 @@ export async function renderReview(el) {
       data: {
         labels: gr.months,
         datasets: [
-          { type: 'bar', label: 'Water/drain complaints', data: gr.monthly_water, backgroundColor: '#b3402f', yAxisID: 'y' },
-          { type: 'line', label: 'Monthly rain normal (mm)', data: rainJanJun, borderColor: '#2b6f9e', backgroundColor: '#2b6f9e', tension: 0.25, yAxisID: 'y1' },
+          { type: 'bar', label: 'Water & drain complaints', data: gr.monthly_water, backgroundColor: '#b32400', yAxisID: 'y' },
+          { type: 'line', label: 'Usual rain (mm)', data: rainJanJun, borderColor: '#1c5d8c', backgroundColor: '#1c5d8c', tension: 0.25, yAxisID: 'y1' },
         ],
       },
       options: {
         responsive: true, maintainAspectRatio: false, animation: false,
         scales: {
-          y: { position: 'left', title: { display: true, text: 'complaints' } },
-          y1: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'rain normal (mm)' } },
+          y: { position: 'left', title: { display: true, text: 'Complaints' } },
+          y1: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Rain (mm)' } },
         },
       },
     });
@@ -112,84 +557,135 @@ export function downloadWardCard({ ward, water_drain, total, closed_pct, corpora
   ctx.fillRect(0, 0, cv.width, cv.height);
   ctx.fillStyle = '#fffaf0';
   ctx.fillRect(24, 24, cv.width - 48, cv.height - 48);
-  ctx.strokeStyle = '#c47f17';
+  ctx.strokeStyle = '#9e5a00';
   ctx.lineWidth = 3;
   ctx.strokeRect(24, 24, cv.width - 48, cv.height - 48);
 
-  ctx.fillStyle = '#3b2a1a';
+  ctx.fillStyle = '#2b1e12';
   ctx.font = 'bold 28px sans-serif';
   ctx.fillText(`Vrishabhavati Ward Card · ${ward}`, 48, 78);
-  ctx.fillStyle = '#7a6a58';
+  ctx.fillStyle = '#594a3b';
   ctx.font = '16px sans-serif';
-  ctx.fillText(`${corporation} · BBMP Grievances (Jan–Jun 2025)`, 48, 108);
+  ctx.fillText(`${corporation} · Citizen Complaints (Jan–Jun 2025)`, 48, 108);
 
   const cards = [
     ['Water & Drain Complaints', String(water_drain)],
-    ['Total Civic Complaints', String(total)],
-    ['Closure Rate', `${closed_pct ?? '–'}%`],
+    ['All Civic Complaints', String(total)],
+    ['Marked Resolved', `${closed_pct ?? '–'}%`],
   ];
   cards.forEach(([lbl, val], idx) => {
     const x = 48 + idx * 224;
     ctx.fillStyle = '#f3ead8';
     ctx.fillRect(x, 140, 206, 120);
-    ctx.fillStyle = '#2b6f9e';
+    ctx.fillStyle = '#1c5d8c';
     ctx.font = 'bold 34px sans-serif';
     ctx.fillText(val, x + 16, 200);
-    ctx.fillStyle = '#3b2a1a';
+    ctx.fillStyle = '#2b1e12';
     ctx.font = '14px sans-serif';
     ctx.fillText(lbl, x + 16, 234);
   });
 
-  ctx.fillStyle = '#7a6a58';
+  ctx.fillStyle = '#594a3b';
   ctx.font = '14px sans-serif';
-  ctx.fillText('Generated client-side by JalaDrishti · Vrishabhavati AQUA CASCADE (Observed BBMP records)', 48, 336);
+  ctx.fillText('JalaDrishti · Plain-language Bengaluru Flood & Drain Guide', 48, 336);
   const a = document.createElement('a');
   a.download = `ward-${String(ward).toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
   a.href = cv.toDataURL('image/png');
   a.click();
 }
 
-export function featureCard(layer, props) {
-  const badge = layer.provLabel || layer.prov;
+export function featureCard(layer, props, nearest = null, lang = 'en') {
+  const kn = lang === 'kn';
+  const title = props.name || props.Name || props.ward || layer.name;
   const rows = Object.entries(props).filter(([, v]) => v !== null && v !== '' && typeof v !== 'object')
     .map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('');
   const wardBtn = layer.id === 'wards' && props.total_complaints != null
-    ? `<p><button class="btn ghost" id="feat-ward-png">Download Ward Card (PNG)</button></p>` : '';
-  const wardSummary = layer.id === 'wards' && props.local_risk_index != null
-    ? `<div class="notice" style="padding:6px 10px"><b>Local waterlogging risk:</b> ${esc(props.local_risk_index)}/100 · Slope ${esc(props.slope_deg)}° · Built-up ${esc(props.built_up_pct)}%</div>` : '';
-  return `<h2>${esc(props.name || props.Name || layer.name)}</h2>
-    <p><span class="badge ${layer.prov}">${esc(badge)}</span> <span class="muted">${esc(layer.name)}</span></p>
-    ${wardSummary}${wardBtn}
-    <table><tbody>${rows}</tbody></table>`;
+    ? `<p><button type="button" class="btn ghost" id="feat-ward-png">${kn ? 'ವಾರ್ಡ್ ಕಾರ್ಡ್ ಉಳಿಸಿ' : 'Save Ward Card'}</button></p>` : '';
+
+  const dLabel = r => (!r ? '–' : r.inside ? (kn ? 'ಇದೇ ಸ್ಥಳದ ಒಳಗೆ' : 'right here') : `${fmt(r.distKm * 1000, 0)} m ${kn ? 'ದೂರ' : 'away'}`);
+  const plainLines = [];
+  if (layer.id === 'wards' && props.local_risk_index != null) {
+    const t = props.local_risk_index >= 50 ? (kn ? 'ಹೆಚ್ಚು' : 'High') : props.local_risk_index >= 30 ? (kn ? 'ಮಧ್ಯಮ' : 'Medium') : (kn ? 'ಕಡಿಮೆ' : 'Lower');
+    plainLines.push(kn
+      ? `ಇದು <b>${esc(title)}</b> ವಾರ್ಡ್. ಇಲ್ಲಿ ಬೀದಿಯಲ್ಲಿ ನೀರು ನಿಲ್ಲುವ ಅಂದಾಜು <b>${t}</b> (ನಕ್ಷೆ ಅಂದಾಜು, ಅಧಿಕೃತ ಎಚ್ಚರಿಕೆಯಲ್ಲ). ಇಲ್ಲಿನ ${esc(props.built_up_pct)}% ಭೂಮಿ ಕಟ್ಟಡಗಳಿಂದ ಆವೃತವಾಗಿದೆ.`
+      : `You tapped <b>${esc(title)}</b>. Estimated chance of water collecting on streets is <b>${t}</b> (from maps and surveys, not an official flood warning), and about ${esc(props.built_up_pct)}% of ground is paved or built up.`);
+  } else if (layer.id === 'flood_prone' || layer.id === 'vulnerable' || layer.id === 'bottlenecks') {
+    plainLines.push(kn
+      ? `ಇದು ದಾಖಲಿತ <b>${esc(layer.name)}</b> ಸ್ಥಳ. ಮಳೆಗೆ ಮುನ್ನ ಕಸ ಅಥವಾ ತಡೆ ಕಂಡರೆ <b>1533</b> ಗೆ ತಿಳಿಸಿ.`
+      : `This is a recorded <b>${esc(layer.name.toLowerCase())}</b> (${esc(props.location || props.issues || props.swd_number || 'city survey point')}). Call <b>1533</b> if drains here are blocked.`);
+  } else if (layer.id === 'lakes_lost') {
+    plainLines.push(kn
+      ? `ಹಿಂದೆ ಇಲ್ಲಿ <b>${esc(title)}</b> ಕೆರೆ ಇತ್ತು (${props.area_ha ? `${fmt(props.area_ha, 1)} ಹೆಕ್ಟೇರ್` : 'ದಾಖಲಿತ ವಿಸ್ತೀರ್ಣ'}). ಈಗ ಇದು ಮುಚ್ಚಿಹೋಗಿದೆ.`
+      : `<b>${esc(title)}</b> was once a lake (${props.area_ha ? `${fmt(props.area_ha, 1)} ha` : 'mapped bed'}). Now built over, rainwater has lost natural holding space here.`);
+  } else if (layer.id === 'lakes_existing') {
+    plainLines.push(kn
+      ? `<b>${esc(title)}</b> ಇಂದಿಗೂ ಇರುವ ಕೆರೆ (${props.area_ha ? `${fmt(props.area_ha, 1)} ಹೆಕ್ಟೇರ್` : 'ದಾಖಲಿತ'}). ಮಳೆನೀರು ಹಿಡಿದಿಡಲು ಇದು ಸಹಾಯ ಮಾಡುತ್ತದೆ.`
+      : `<b>${esc(title)}</b> is a surviving lake (${props.area_ha ? `${fmt(props.area_ha, 1)} ha` : 'mapped bed'}) helping slow down storm runoff.`);
+  } else {
+    plainLines.push(kn ? `ನೀವು <b>${esc(title)}</b> (${esc(layer.name)}) ಆಯ್ಕೆ ಮಾಡಿದ್ದೀರಿ.` : `You selected <b>${esc(title)}</b> (${esc(layer.name)}).`);
+  }
+
+  if (nearest) {
+    plainLines.push(kn
+      ? `ಹತ್ತಿರದ ಕೆರೆ <b>${esc(nearest.nl?.f?.properties?.name ?? '–')}</b> (${dLabel(nearest.nl)}). ಹತ್ತಿರದ ಪ್ರವಾಹ ತಾಣ <b>${esc(nearest.nf?.f?.properties?.name ?? '–')}</b> (${dLabel(nearest.nf)}).`
+      : `The nearest lake is <b>${esc(nearest.nl?.f?.properties?.name ?? '–')}</b> (${dLabel(nearest.nl)}). The nearest known flood spot is <b>${esc(nearest.nf?.f?.properties?.name ?? '–')}</b> (${dLabel(nearest.nf)}).`);
+  }
+
+  return `<div class="stopcard" style="min-height:0">
+    <h3 style="margin-bottom:4px">${esc(title)}</h3>
+    ${plainLines.map(p => `<p style="margin:4px 0">${p}</p>`).join('')}
+    ${wardBtn}
+  </div>
+  <details><summary>${kn ? 'ತಾಂತ್ರಿಕ ವಿವರಗಳು' : 'For researchers: technical record'}</summary><div><table><tbody>${rows}</tbody></table></div></details>`;
 }
 
-// ---- Explorer: river reach and watershed panels ----------------------------------------------
 const stat = (v, label) => `<div class="kpi"><b>${v}</b><span>${label}</span></div>`;
 
-function statsBlock(s, lcObj, z) {
-  if (!s) return '<p class="muted">Per-watershed statistics (<code>zonal.json</code>) are not built yet.</p>';
+function statsBlock(s, lcObj, z, kn = false) {
+  if (!s) return '<p class="muted">Drainage statistics are not built yet.</p>';
   const built = lcObj?.['Built-up'] != null ? `${fmt(lcObj['Built-up'] * 100, 1)}%` : '–';
   return `<div class="kpis">${[
-    stat(fmt(s.area_km2, 1), 'km² weighted area'),
-    stat(s.rain_normal_mm == null ? '–' : `${fmt(s.rain_normal_mm)} mm`, 'rainfall normal (LPA)'),
-    stat(s.elev_mean_m == null ? '–' : `${fmt(s.elev_mean_m, 1)} m`, 'mean elev (Copernicus 30 m)'),
-    stat(fmt(s.population), 'people (WorldPop)'),
-    stat(built, 'built-up (WorldCover)'),
-    stat(z?.slope == null ? (s.cropland_pct == null ? '–' : `${fmt(s.cropland_pct, 1)}%`) : `${fmt(z.slope, 1)}°`, z?.slope == null ? 'cropland' : 'mean slope (Copernicus 30 m)'),
+    stat(`${fmt(s.area_km2, 1)} km²`, kn ? 'ಒಟ್ಟು ವಿಸ್ತೀರ್ಣ' : 'drainage land area'),
+    stat(s.rain_normal_mm == null ? '–' : `${fmt(s.rain_normal_mm)} mm`, kn ? 'ಸಾಮಾನ್ಯ ವಾರ್ಷಿಕ ಮಳೆ' : 'usual yearly rain'),
+    stat(s.elev_mean_m == null ? '–' : `${fmt(s.elev_mean_m, 1)} m`, kn ? 'ಸರಾಸರಿ ಎತ್ತರ' : 'average height above sea'),
+    stat(fmt(s.population), kn ? 'ಅಂದಾಜು ಜನಸಂಖ್ಯೆ' : 'estimated residents'),
+    stat(built, kn ? 'ಕಟ್ಟಡ ಪ್ರದೇಶ' : 'paved & built-up land'),
+    stat(z?.slope == null ? (s.cropland_pct == null ? '–' : `${fmt(s.cropland_pct, 1)}%`) : `${fmt(z.slope, 1)}°`, z?.slope == null ? 'farmland' : (kn ? 'ನೆಲದ ಇಳಿಜಾರು' : 'ground slope')),
   ].join('')}</div>`;
 }
 
-export function reachCard(p, trace, stats, zonal) {
+export function reachCard(p, trace, stats, zonal, lang = 'en') {
+  const kn = lang === 'kn';
   const z = zonal?.watersheds?.[String(p.ws)];
-  return `<h2>${esc(p.name || `River reach ${p.id}`)}</h2>
-    <p><span class="badge Derived">Derived</span> <span class="muted">HydroRIVERS reach ${esc(p.id)} · Strahler order ${esc(p.ord)}</span></p>
-    <p><span class="swatch up"></span>Upstream network (${trace.up} reaches) <span class="swatch down"></span>Downstream path (${trace.down} reaches, ${fmt(p.to_mouth_km, 1)} km to valley outlet)</p>
-    <div class="kpis">${stat(`${fmt(p.up_km2, 1)} km²`, 'exact upstream area')}${stat(p.q_mod == null ? '–' : `${fmt(p.q_mod, 2)} m³/s`, 'modelled long-term mean flow')}</div>
-    <p class="muted">Flow is a global-model estimate (<span class="badge Modelled">Modelled</span>), not a gauge measurement.</p>
-    <h3>Upstream area statistics</h3>${statsBlock(stats, z?.lc, z)}`;
+  const stretchWord = n => pl(n, 'stretch', 'stretches');
+  return `<div class="stopcard" style="min-height:0">
+    <h3>${esc(kn ? `ನದಿ ಭಾಗ` : 'River stretch')}</h3>
+    <p>${kn
+      ? `ಈ ನದಿ ಭಾಗಕ್ಕೆ ಮೇಲಿನ <b>${trace.up}</b> ಭಾಗಗಳಿಂದ ಮಳೆನೀರು ಹರಿದು ಬರುತ್ತದೆ ಮತ್ತು ಕೆಳಗಿನ <b>${trace.down}</b> ಭಾಗಗಳ ಮೂಲಕ (${fmt(p.to_mouth_km, 1)} ಕಿಮೀ) ಹೊರಕ್ಕೆ ಸಾಗುತ್ತದೆ.`
+      : `Rain enters this river stretch from <b>${trace.up} uphill ${stretchWord(trace.up)}</b> (orange) and flows onward through <b>${trace.down} downstream ${stretchWord(trace.down)}</b> (red, ${fmt(p.to_mouth_km, 1)} km to valley exit).`}</p>
+    <p><span class="swatch up"></span>${kn ? `ಮೇಲ್ಹರಿವು (${trace.up})` : `From uphill (${trace.up})`} <span class="swatch down"></span>${kn ? `ಕೆಳಹರಿವು (${trace.down})` : `Flows downstream (${trace.down})`}</p>
+  </div>
+  <details><summary>${kn ? 'ಸಂಶೋಧಕರಿಗೆ: ಹರಿವಿನ ಅಂಕಿಅಂಶಗಳು' : 'For researchers: drainage area &amp; flow'}</summary><div>
+    ${statsBlock(stats, z?.lc, z, kn)}
+    <p class="muted">Estimated long-term flow: ${p.q_mod == null ? '–' : `${fmt(p.q_mod, 2)} m³/s`} (global model estimate, not a stream gauge).</p>
+  </div></details>`;
 }
 
-// ---- AQUA CASCADE: Physics in ./model.js & Constrained Planner in ./plan.js ----------------
+export function watershedCard(p, z, upIds, upStats, includeUp, zonal, lang = 'en') {
+  const kn = lang === 'kn';
+  return `<div class="stopcard" style="min-height:0">
+    <h3>${esc(p.name || (kn ? 'ಜಲಾನಯನ ಪ್ರದೇಶ' : 'Drainage area'))}</h3>
+    <p>${kn
+      ? `ಇದು <b>${fmt(p.area_km2, 1)} ಕಿಮೀ²</b> ವಿಸ್ತೀರ್ಣದ ಸ್ಥಳೀಯ ಜಲಾನಯನ ಪ್ರದೇಶ. ಮೇಲಿನ ${upIds.length - 1} ಪ್ರದೇಶಗಳ ನೀರೂ ಇಲ್ಲಿಗೆ ಬರುತ್ತದೆ.`
+      : `This drainage area covers <b>${fmt(p.area_km2, 1)} km²</b> of land. Storm runoff from ${upIds.length - 1} uphill ${pl(upIds.length - 1, 'area', 'areas')} passes through here.`}</p>
+    <label class="lrow"><input type="checkbox" id="incl-up" ${includeUp ? 'checked' : ''}> ${kn ? `ಮೇಲಿನ ಎಲ್ಲಾ ಪ್ರದೇಶಗಳನ್ನು ಸೇರಿಸಿ (${upIds.length - 1})` : `Include all uphill drainage areas (${upIds.length - 1})`}</label>
+  </div>
+  <details><summary>${kn ? 'ಸಂಶೋಧಕರಿಗೆ: ಹೆಚ್ಚಿನ ಅಂಕಿಅಂಶಗಳು' : 'For researchers: detailed numbers'}</summary><div>
+    ${includeUp ? statsBlock(upStats, z?.lc, z, kn) : statsBlock({ area_km2: p.area_km2, rain_normal_mm: z?.rain?.normal, elev_mean_m: z?.elev?.mean, population: z?.pop }, z?.lc, z, kn)}
+  </div></details>`;
+}
+
+// Cascade water-balance physics lives in ./model.js; Plan optimiser lives in ./plan.js
 
 function downstreamSet(byId, startId) {
   const s = new Set();
@@ -201,26 +697,61 @@ function downstreamSet(byId, startId) {
   return s;
 }
 
-function buildCandidates(casc) {
+function makeStretchResolver(riverFeatById, wardsFC, kn) {
+  const cache = new Map();
+  return n => {
+    if (cache.has(n.id)) return cache.get(n.id);
+    let label;
+    if (n.wards?.length) {
+      label = n.wards.slice(0, 2).map(stripWardNum).join(' & ');
+    } else {
+      const rf = riverFeatById.get(n.id);
+      const cs = rf?.geometry?.coordinates || [];
+      const mid = cs.length ? cs[Math.floor(cs.length / 2)] : [77.5, 12.95];
+      const nw = wardsFC ? nearestFeature(mid, wardsFC, true) : null;
+      const wName = nw?.f?.properties?.name ? stripWardNum(nw.f.properties.name) : (kn ? 'ವೃಷಭಾವತಿ ಕಣಿವೆ' : 'Vrishabhavati valley');
+      label = kn ? `${wName} ಬಳಿ` : `Near ${wName}`;
+    }
+    cache.set(n.id, label);
+    return label;
+  };
+}
+
+function buildCandidates(casc, stretchLabel, kn) {
   const out = [];
   for (const n of casc.nodes) {
+    const place = stretchLabel(n);
     if ((n.lost_lake_ha || 0) > 0) {
       const topName = n.lost_lake_top?.[0]?.name;
       out.push({
         key: `restore:${n.id}`, kind: 'restore', nodeId: n.id,
-        label: `Restore lost lakes (${fmt(n.lost_lake_ha, 1)} ha${topName ? ` · e.g. ${topName}` : ''})`,
+        label: kn
+          ? `${topName || place} ಬಳಿ ಕಳೆದುಹೋದ ಕೆರೆ ಪುನರುಜ್ಜೀವನ (${fmt(n.lost_lake_ha, 1)} ಹೆ.)`
+          : `Restore lost lakes near ${topName || place} (${fmt(n.lost_lake_ha, 1)} ha)`,
+        reason: kn
+          ? 'ಕೆರೆಗಳನ್ನು ಪುನರುಜ್ಜೀವನಗೊಳಿಸುವುದರಿಂದ ಮಳೆನೀರು ರಸ್ತೆಗಳಿಗೆ ಬರುವ ಮುನ್ನವೇ ಸಂಗ್ರಹವಾಗುತ್ತದೆ.'
+          : 'Bringing back lost lake beds stores storm runoff before it reaches roads downstream.',
       });
     }
     if ((n.bottlenecks || 0) > 0) {
+      const nb = n.bottlenecks;
       out.push({
         key: `clear:${n.id}`, kind: 'clear', nodeId: n.id,
-        label: `Clear ${n.bottlenecks} bottleneck(s) · Reach ${n.id}`,
+        label: kn
+          ? (nb === 1 ? `${place} ಬಳಿ 1 ಕಾಲುವೆ ತಡೆ ತೆರವು` : `${place} ಬಳಿ ${nb} ಕಾಲುವೆ ತಡೆಗಳನ್ನು ತೆರವುಗೊಳಿಸಿ`)
+          : `Clear ${nb} blocked drain ${pl(nb, 'spot', 'spots')} near ${place}`,
+        reason: kn
+          ? 'ಕಸ ಮತ್ತು ತಡೆಗಳನ್ನು ತೆಗೆಯುವುದರಿಂದ ರಸ್ತೆಗಳಲ್ಲಿ ನೀರು ನಿಲ್ಲುವುದು ತಪ್ಪುತ್ತದೆ.'
+          : 'Clearing solid waste and choked culverts stops water from backing up onto streets.',
       });
     }
     if (n.has_audit_data || (n.drains || 0) > 0) {
       out.push({
         key: `desilt:${n.id}`, kind: 'desilt', nodeId: n.id,
-        label: `De-silt channel · Reach ${n.id}`,
+        label: kn ? `${place} ಬಳಿ ಕಾಲುವೆ ಹೂಳು ತೆಗೆಯಿರಿ` : `Desilt storm drain channel near ${place}`,
+        reason: kn
+          ? 'ಹೂಳು ತೆಗೆಯುವುದರಿಂದ ಮಳೆನೀರು ವೇಗವಾಗಿ ಹರಿದುಹೋಗಲು ಜಾಗವಾಗುತ್ತದೆ.'
+          : 'Digging out accumulated mud gives stormwater more room to flow safely.',
       });
     }
   }
@@ -228,10 +759,10 @@ function buildCandidates(casc) {
 }
 
 const SUBVALLEY_STATIONS = [
-  { id: 'peenya', name: 'Peenya (Upper VV_1)', lat: 13.028, lon: 77.519, reachId: 41350008 },
-  { id: 'rajajinagar', name: 'Rajajinagar', lat: 12.960, lon: 77.544, reachId: 41350008 },
-  { id: 'nayandahalli', name: 'Nayandahalli', lat: 12.935, lon: 77.527, reachId: 41350007 },
-  { id: 'kengeri', name: 'Kengeri (Lower VV_2)', lat: 12.902, lon: 77.481, reachId: 41350665 },
+  { id: 'peenya', name: 'Peenya (Upper)', lat: 13.028, lon: 77.519, reachId: 41350008 },
+  { id: 'rajajinagar', name: 'Rajajinagara', lat: 12.960, lon: 77.544, reachId: 41350008 },
+  { id: 'nayandahalli', name: 'Nayanda Halli', lat: 12.935, lon: 77.527, reachId: 41350007 },
+  { id: 'kengeri', name: 'Kengeri (Lower)', lat: 12.902, lon: 77.481, reachId: 41350665 },
 ];
 const FORECAST_CACHE_KEY = 'aqua_subvalley_forecast_v2';
 
@@ -244,14 +775,12 @@ function istDateStr(isoUtc) {
 async function fetchMetNoStation(st) {
   const url = `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${st.lat}&lon=${st.lon}`;
   const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`MET Norway HTTP ${resp.status}`);
+  if (!resp.ok) throw new Error(`Weather API HTTP ${resp.status}`);
   const json = await resp.json();
   const ts = json?.properties?.timeseries;
-  if (!Array.isArray(ts) || !ts.length) throw new Error('Empty MET Norway timeseries');
-
+  if (!Array.isArray(ts) || !ts.length) throw new Error('Empty forecast series');
   const byDay = new Map();
-  let peakHrMm = 0;
-  let peakHrTime = null;
+  let peakHrMm = 0, peakHrTime = null;
   for (const row of ts) {
     const day = istDateStr(row.time);
     const h1 = row.data?.next_1_hours?.details?.precipitation_amount;
@@ -260,7 +789,6 @@ async function fetchMetNoStation(st) {
       if (h1 > peakHrMm) { peakHrMm = h1; peakHrTime = row.time; }
       byDay.set(day, (byDay.get(day) || 0) + h1);
     } else if (typeof h6 === 'number') {
-      // Only add 6h blocks on 6h boundaries beyond hourly range
       const hr = new Date(row.time).getUTCHours();
       if (hr % 6 === 0) byDay.set(day, (byDay.get(day) || 0) + h6);
     }
@@ -268,8 +796,7 @@ async function fetchMetNoStation(st) {
   const days = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(0, 7);
   return {
     id: st.id, name: st.name, reachId: st.reachId,
-    peakHrMm: Math.round(peakHrMm * 10) / 10,
-    peakHrTime,
+    peakHrMm: Math.round(peakHrMm * 10) / 10, peakHrTime,
     tomorrowMm: Math.round((days[1]?.[1] ?? days[0]?.[1] ?? 0) * 10) / 10,
     dailyTime: days.map(d => d[0]),
     dailySum: days.map(d => Math.round(d[1] * 10) / 10),
@@ -292,8 +819,7 @@ async function fetchOpenMeteoFallback() {
     const dailySum = item?.daily?.precipitation_sum || [];
     return {
       id: st.id, name: st.name, reachId: st.reachId,
-      peakHrMm: Math.round(peakHrMm * 10) / 10,
-      peakHrTime: null,
+      peakHrMm: Math.round(peakHrMm * 10) / 10, peakHrTime: null,
       tomorrowMm: Math.round(Number(dailySum[1] ?? dailySum[0] ?? 0) * 10) / 10,
       dailyTime,
       dailySum: dailySum.map(v => Math.round(Number(v || 0) * 10) / 10),
@@ -307,8 +833,7 @@ async function fetchForecast() {
     if (cached && (Date.now() - cached.fetchedAt) < 30 * 60 * 1000 && Array.isArray(cached.stations) && cached.stations.length) {
       return { ...cached, fromCache: true };
     }
-  } catch { /* ignore storage errors */ }
-
+  } catch { /* ignore */ }
   let stations, provider;
   try {
     stations = await Promise.all(SUBVALLEY_STATIONS.map(fetchMetNoStation));
@@ -323,92 +848,429 @@ async function fetchForecast() {
   }
   const ref = stations[2] || stations[0];
   const payload = {
-    provider,
-    stations,
+    provider, stations,
     daily: { time: ref.dailyTime, precipitation_sum: ref.dailySum },
     maxTomorrowMm: Math.max(...stations.map(s => s.tomorrowMm)),
     maxPeakHrMm: Math.max(...stations.map(s => s.peakHrMm)),
-    fetchedAt: Date.now(),
-    fromCache: false,
+    fetchedAt: Date.now(), fromCache: false,
   };
   try { localStorage.setItem(FORECAST_CACHE_KEY, JSON.stringify(payload)); } catch { /* ignore */ }
   return payload;
 }
 
-export async function renderCascade(el, map) {
-  const [casc, rivers] = await Promise.all([loadJSON('cascade.json'), loadJSON('rivers.geojson')]);
+export async function renderCascade(el, map, lang = 'en') {
+  const kn = lang === 'kn';
+  const [casc, rivers, wardsFC, interventionsData, rawAssumptions] = await Promise.all([
+    loadJSON('cascade.json'),
+    loadJSON('rivers.geojson'),
+    loadJSON('wards.geojson'),
+    loadJSON('interventions.json'),
+    loadJSON('assumptions.json'),
+  ]);
   if (!casc?.nodes?.length || !rivers?.features?.length) {
-    el.innerHTML = '<div class="notice">Cascade graph not built yet. Run <code>python pipeline/build_vrishabhavati.py</code>.</div>';
+    el.innerHTML = '<div class="notice">Simulation data is not available right now. Check your connection and reload.</div>';
     return;
   }
   const graph = buildCascadeGraph(casc);
-  const sorted = [...casc.nodes].sort((a, b) => a.up_km2 - b.up_km2);
   const ls = casc.lake_storage;
   const lostHa = ls?.lost?.area_inside_basin_ha ?? 0;
   const lostBufHa = ls?.lost?.area_with_buffer_union_ha ?? 0;
-  const candidates = buildCandidates(casc);
-  const activeFixes = new Set();
   const riverFeatById = new Map(rivers.features.map(f => [f.properties.id, f]));
+  const stretchLabel = makeStretchResolver(riverFeatById, wardsFC, kn);
+  const sortedByArea = [...casc.nodes].sort((a, b) => stretchLabel(a).localeCompare(stretchLabel(b)));
+  const candidates = buildCandidates(casc, stretchLabel, kn);
+  const activeFixes = new Set();
   let forecastRainMm = null;
   let forecastMeta = null;
 
-  el.innerHTML = `<h2>AQUA CASCADE Simulator</h2>
-    <p class="muted"><span class="badge Derived">SCS-CN Physics</span> <b>How to read this:</b> Pick a storm depth (or fetch tomorrow's forecast) and optionally block a reach to inspect two split outputs: <b>(1) Conveyance / routed downstream volume</b> (<code>ML</code>, 24-hour <code>m³/s</code> equivalent, and downstream conveyance priority) and <b>(2) Local waterlogging risk</b> (area-normalised local drivers, no upstream flow). Colours show priority from Low (green) to Critical (dark red); use the Top 10 table below to test single fixes.</p>
-    <div class="notice" style="padding:7px 10px">
-      <b id="c-lake-kpi">Lost lakes could have held about – billion litres.</b>
-      <div class="muted" id="c-lake-sub"></div>
-      <label class="lrow" style="margin-top:4px">Assumed depth (<b>assumption</b>): <b id="c-depth-val">1.0</b> m
-        <input id="c-depth" type="range" min="0.5" max="2.0" step="0.1" value="1.0" aria-label="Assumed lake depth">
-      </label>
+  // Mutable placeholder assumptions state (every cost/duration/capacity/crew speed is an editable placeholder)
+  const cloneAssumptions = () => JSON.parse(JSON.stringify(rawAssumptions || { items: [] }));
+  let assumptionsState = cloneAssumptions();
+  const aVal = (id, fb) => Number(assumptionsState.items?.find(x => x.id === id)?.value ?? fb);
+  const encroachedReaches = new Set(
+    (interventionsData?.candidates || []).filter(c => c.type === 'encroachment_removal').map(c => c.reach)
+  );
+  const pinnedIds = new Set();
+  const excludedIds = new Set();
+  let lastPlan = null;
+  let planMapActive = false;
+  let sweepChart = null;
+  let overrideFilter = '';
+
+  const initBudget = aVal('default_budget_lakh', 400);
+  const initDeadline = aVal('default_deadline_days', 60);
+  const initWorkdays = aVal('default_work_days_per_week', 6);
+  const initWeather = aVal('default_weather_loss_pct', 15);
+  const initPriority = aVal('default_priority_weight', 0);
+
+  const presets = [
+    { mm: 40, name: kn ? 'ಸಾಮಾನ್ಯ ಮಳೆ ದಿನ' : 'Normal monsoon day', sub: '40 mm/day' },
+    { mm: 90, name: kn ? 'ಭಾರಿ ಮಳೆ' : 'Heavy rain', sub: '90 mm/day' },
+    { mm: 160, name: kn ? 'ಅತಿವೃಷ್ಟಿ ಮಳೆ' : 'Extreme storm', sub: '160 mm/day' },
+  ];
+
+  el.innerHTML = `<h2>${kn ? 'ಮಳೆ ಬಂದರೆ ಏನಾಗುತ್ತದೆ?' : 'What if it rains?'}</h2>
+    <div class="what-box">
+      <b>${kn ? 'ಇಲ್ಲಿ ಏನನ್ನು ನೋಡುತ್ತಿದ್ದೀರಿ?' : 'What am I looking at?'}</b>
+      <p style="margin:4px 0 0">${kn
+        ? 'ಬೆಂಗಳೂರಿನಲ್ಲಿ ಭಾರಿ ಮಳೆ ಸುರಿದರೆ ಅಥವಾ ಕಾಲುವೆ ಕಟ್ಟಿಕೊಂಡರೆ ನೀರು ಎಲ್ಲಿ ತುಂಬುತ್ತದೆ ಎಂಬ ಪರೀಕ್ಷೆ. <b>ಮುಖ್ಯ ಅಂಶ:</b> ಕೆಳಗಿನ ಯೋಜನಾ ಸಲಕರಣೆ ಬಜೆಟ್ ಮತ್ತು ಸಮಯದೊಳಗೆ ಅತ್ಯುತ್ತಮ ಕಾಮಗಾರಿಗಳನ್ನು ಆಯ್ಕೆ ಮಾಡುತ್ತದೆ.'
+        : 'A plain test of how much storm water drains down the valley in different rains, plus a constrained <b>Plan Generator</b> that schedules real interventions within budget, crews, lead times, and the monsoon deadline.'}</p>
     </div>
-    <div class="row" style="align-items:center;flex-wrap:wrap">
-      <button id="c-forecast-btn" class="btn">Use tomorrow's forecast</button>
-      <button id="c-manual-btn" class="btn ghost" hidden>Back to slider</button>
+    <p style="margin:4px 0"><button type="button" id="c-glossary-btn" class="term-help" aria-expanded="false">${kn ? '❓ ಈ ಪದಗಳ ಅರ್ಥವೇನು?' : '❓ What do Raja Kaluve and million litres mean?'}</button></p>
+    <div id="c-glossary" class="term-note" hidden>
+      <b>Raja Kaluve:</b> Bengaluru’s main open storm drains that carry rain from neighbourhoods toward lakes and the Vrishabhavati river.<br>
+      <b>Million litres (ML):</b> 1 million litres fills about 400 typical 2,500-litre rooftop water tanks.<br>
+      <b>Street waterlogging chance:</b> Local ground risk (flat slope, dense buildings, blocked drains, lost lakes) separate from river flow.
+    </div>
+    <div class="preset-grid" role="group" aria-label="Rain scenario presets">
+      ${presets.map(p => `<button type="button" class="preset-btn ${p.mm === 90 ? 'active' : ''}" data-mm="${p.mm}">${esc(p.name)}<small>${esc(p.sub)}</small></button>`).join('')}
+    </div>
+    <div class="row" style="align-items:center">
+      <button type="button" id="c-forecast-btn" class="btn ghost">${kn ? 'ನಾಳೆಯ ಹವಾಮಾನ ಮುನ್ಸೂಚನೆ ಬಳಸಿ' : "Use tomorrow's forecast"}</button>
+      <button type="button" id="c-manual-btn" class="btn ghost" hidden>${kn ? 'ಮರಳಿ ಆಯ್ಕೆಗೆ' : 'Back to rain presets'}</button>
     </div>
     <div id="c-forecast-box"></div>
-    <details id="c-sensors-details" style="margin:6px 0"><summary>Chokepoint sensors &amp; sub-valley hourly triggers (Solution 3)</summary>
-      <div><p class="muted" style="margin:0 0 6px">Demonstrates <b>Solution 3</b>: combining 4 sub-valley hourly forecast stations with simulated drain-level alerts (live ultrasonic IoT sensors require field deployment). Click an alert to simulate a >80% drain-capacity choke at that bridge:</p>
-      <div class="row" style="flex-wrap:wrap;gap:6px;margin:4px 0" id="c-sensors">
-        <button type="button" class="btn ghost sensor-btn" data-reach="41350008" style="padding:4px 8px;font-size:12px">Rajajinagar drain >80%</button>
-        <button type="button" class="btn ghost sensor-btn" data-reach="41350007" style="padding:4px 8px;font-size:12px">Nayandahalli drain >80%</button>
-        <button type="button" class="btn ghost sensor-btn" data-reach="41350665" style="padding:4px 8px;font-size:12px">Kengeri drain >80%</button>
-        <button type="button" class="btn ghost sensor-btn" data-reach="" style="padding:4px 8px;font-size:12px">Clear alert</button>
-      </div></div>
-    </details>
-    <p><b>Rainfall scenario: <span id="c-rain-val">90</span> mm/day</b></p>
-    <input id="c-rain" type="range" min="40" max="200" step="10" value="90" style="width:100%" aria-label="Rainfall intensity">
-    <p><b>Simulate channel blockage at:</b></p>
-    <select id="c-block" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--line);font:inherit">
-      <option value="">None (open channel)</option>
-      ${sorted.map(n => `<option value="${n.id}">${esc(n.name)} (${n.id} · ${fmt(n.up_km2, 1)} km² · CN ${n.cn}${n.cn_assumed ? '*' : ''})</option>`).join('')}
-    </select>
+    <details id="c-finetune"><summary>${kn ? 'ಮಳೆ ಪ್ರಮಾಣವನ್ನು ಸರಿಹೊಂದಿಸಿ' : 'Fine-tune rain depth'} (<span id="c-rain-val">90</span> mm/day)</summary><div>
+      <input id="c-rain" type="range" min="40" max="200" step="10" value="90" style="width:100%" aria-label="Rainfall depth in millimetres per day">
+    </div></details>
+    <div style="margin:10px 0">
+      <label for="c-block" style="font-weight:700;display:block;margin-bottom:4px">${kn ? 'ಒಂದು ಕಾಲುವೆ ಕಟ್ಟಿಕೊಂಡರೆ ಏನಾಗುತ್ತದೆ:' : 'What if a drain is blocked at…'}</label>
+      <select id="c-block" style="width:100%;min-height:44px;padding:8px 10px;border-radius:8px;border:1.5px solid var(--ink);background:var(--card);color:var(--ink)">
+        <option value="">${kn ? 'ಯಾವುದೇ ತಡೆ ಇಲ್ಲ (ಮುಕ್ತ ಹರಿವು)' : 'Nothing blocked (open drain)'}</option>
+        ${sortedByArea.map(n => `<option value="${n.id}">${esc(stretchLabel(n))}</option>`).join('')}
+      </select>
+    </div>
+
+    <section id="c-plan-panel" class="plan-card" aria-label="Constrained Plan Generator">
+      <div class="ch-card-head">
+        <h3 style="margin:0">${kn ? 'ನಿರ್ಬಂಧಿತ ಯೋಜನೆ ತಯಾರಕ (Plan)' : 'Plan Generator'}</h3>
+        <span class="badge Placeholder" title="placeholder: replace with BBMP schedule of rates or ward engineer input">placeholder rates</span>
+      </div>
+      <p class="muted" style="margin:4px 0">Picks &amp; schedules lake restoration, bottleneck clearing, and encroachment removal to avoid the most overflow within your limits.</p>
+      <div class="plan-grid">
+        <label><span>Budget (Rs lakh) <span class="badge Placeholder">placeholder</span></span><input id="p-budget" type="number" min="0" max="5000" step="10" value="${initBudget}"></label>
+        <label><span>Monsoon deadline (days) <span class="badge Placeholder">placeholder</span></span><input id="p-deadline" type="number" min="5" max="365" step="5" value="${initDeadline}"></label>
+        <label><span>Working days/week <span class="badge Placeholder">placeholder</span></span><input id="p-workdays" type="number" min="1" max="7" step="1" value="${initWorkdays}"></label>
+        <label><span>Weather / access loss (%) <span class="badge Placeholder">placeholder</span></span><input id="p-weather" type="number" min="0" max="80" step="5" value="${initWeather}"></label>
+        <label><span>Desilting crews <span class="badge Placeholder">placeholder</span></span><input id="p-crew-desilting_crew" type="number" min="0" max="20" step="1" value="${aVal('default_crews_desilting', 2)}"></label>
+        <label><span>Civil crews <span class="badge Placeholder">placeholder</span></span><input id="p-crew-civil_crew" type="number" min="0" max="20" step="1" value="${aVal('default_crews_civil', 2)}"></label>
+        <label><span>Enforcement teams <span class="badge Placeholder">placeholder</span></span><input id="p-crew-enforcement_team" type="number" min="0" max="20" step="1" value="${aVal('default_crews_enforcement', 2)}"></label>
+        <label><span>Lake contractors <span class="badge Placeholder">placeholder</span></span><input id="p-crew-lake_contractor" type="number" min="0" max="20" step="1" value="${aVal('default_crews_lake', 2)}"></label>
+        <label><span>Vulnerable / flood weight</span><input id="p-priority" type="number" min="0" max="10" step="0.5" value="${initPriority}"></label>
+        <label style="justify-content:flex-end"><span>Sub-basin balance</span><span><input id="p-spread" type="checkbox" style="width:auto;vertical-align:middle"> Spread Upper/Lower</span></label>
+      </div>
+      <div class="row no-print" style="flex-wrap:wrap;gap:6px;margin:8px 0">
+        <button id="p-run-btn" type="button" class="btn">Generate / Update Plan</button>
+        <button id="p-map-toggle" type="button" class="btn ghost" title="Toggle map reaches between baseline scenario and after-plan">Map: Baseline</button>
+        <button id="p-csv-btn" type="button" class="btn ghost">Download CSV</button>
+        <button id="p-print-btn" type="button" class="btn ghost">Print one-page plan</button>
+      </div>
+      <details id="p-overrides-box" class="no-print"><summary>Pin or exclude specific interventions (<span id="p-ovr-count">0</span> active)</summary>
+        <div id="p-overrides-body"></div>
+      </details>
+      <details id="p-assumptions-box" class="no-print"><summary>Edit placeholder rates, speeds &amp; capacities (<span id="p-assump-count">${(assumptionsState.items || []).length}</span> placeholders)</summary>
+        <div id="p-assumptions-body"></div>
+      </details>
+      <div id="p-results"></div>
+    </section>
+
     <div id="c-out"></div>
-    <details style="margin-top:10px"><summary>How this is computed (interventions &amp; SCS-CN)</summary>
-      <div><p class="muted"><b>SCS-CN assumptions:</b> Hydrologic Soil Group C, Antecedent Moisture Condition II; reaches outside <code>tif1.tif</code> use assumed CN = ${casc.assumptions?.outside_wc_cn ?? 82} (*).</p>
-      <ul class="muted" style="padding-left:18px;margin:4px 0">
-        <li><b>Restore lost lake (assumption):</b> adds storage = <code>lost_lake_ha × 10,000 × depth_m</code> m³ at the reach (capped at 85% of reach inflow), cutting routed volume downstream.</li>
-        <li><b>Clear bottleneck (assumption):</b> sets audited high-severity bottlenecks on the reach to 0, removing local obstruction stress.</li>
-        <li><b>De-silt reach (assumption):</b> applies a 0.65 multiplier (35% reduction) to the reach's volume-stage conveyance stress.</li>
-        <li><b>Local waterlogging risk (split metric):</b> 0–99 score per reach/ward built solely from area-normalised local drivers (slope, built-up %, bottleneck density, lost-lake fraction, drain-typology density, flood/vulnerable point density) with zero upstream runoff accumulation.</li>
-      </ul>
-      <table><thead><tr><th>WorldCover class</th><th>CN</th><th>Hydrologic rationale</th></tr></thead><tbody>
-        ${(casc.cn_table || []).map(r => `<tr><td>${esc(r.class)}</td><td><b>${r.cn}</b></td><td><small class="muted">${esc(r.rationale)}</small></td></tr>`).join('')}
-      </tbody></table></div>
+    <div class="notice" style="padding:10px 12px">
+      <b id="c-lake-kpi">${kn ? 'ಕಳೆದುಹೋದ ಕೆರೆಗಳು ನೀರು ಹಿಡಿದಿಟ್ಟುಕೊಳ್ಳಬಹುದಿತ್ತು.' : 'Lost lakes could have held about – billion litres.'}</b>
+      <div class="muted" id="c-lake-sub"></div>
+      <label class="lrow" style="margin-top:6px">${kn ? 'ಕೆರೆ ಆಳ (ಅಂದಾಜು):' : 'If restored lake depth was:'} <b id="c-depth-val">1.0</b> m <span class="badge Placeholder">placeholder</span>
+        <input id="c-depth" type="range" min="0.5" max="2.0" step="0.1" value="1.0" aria-label="Assumed lake depth in metres">
+      </label>
+    </div>
+    <details id="c-sensors-details" style="margin-top:10px"><summary>${kn ? 'ಸಂಶೋಧಕರಿಗೆ: ಲೆಕ್ಕಾಚಾರದ ವಿಧಾನ ಮತ್ತು ಸೆನ್ಸರ್ ಪರೀಕ್ಷೆ' : 'For researchers: how we calculated this &amp; sensor alerts'}</summary>
+      <div>
+        <p class="muted" style="margin-top:0"><b>Station choke alerts:</b> Simulate an 80% blocked drain alert at key stations along the main river:</p>
+        <div class="row" style="gap:6px;margin:4px 0 10px" id="c-sensors">
+          <button type="button" class="btn ghost sensor-btn" data-reach="41350008" style="font-size:.82rem">Rajajinagara &gt;80%</button>
+          <button type="button" class="btn ghost sensor-btn" data-reach="41350007" style="font-size:.82rem">Nayanda Halli &gt;80%</button>
+          <button type="button" class="btn ghost sensor-btn" data-reach="41350665" style="font-size:.82rem">Kengeri &gt;80%</button>
+          <button type="button" class="btn ghost sensor-btn" data-reach="" style="font-size:.82rem">Clear alert</button>
+        </div>
+        <p class="muted"><b>SCS Curve Number (SCS-CN) runoff method:</b> Assumes Hydrologic Soil Group C and normal Antecedent Moisture Condition II from 10 m ESA WorldCover land cover (outer reaches outside <code>tif1.tif</code> use CN = ${casc.assumptions?.outside_wc_cn ?? 82}).</p>
+        <ul class="muted" style="padding-left:18px;margin:6px 0">
+          <li><b>Restore lost lake (placeholder):</b> adds storage = <code>lost_lake_ha × 10,000 × depth_m</code> m³ at that stretch (capped at max retention fraction of stretch inflow).</li>
+          <li><b>Clear blocked spot (placeholder):</b> relieves high-severity audit bottleneck penalty on that river stretch capacity.</li>
+          <li><b>Remove encroachment (placeholder):</b> clears encroached drain edge penalty (<code>t4</code>/<code>t8</code>) and unlocks dependent structural repairs.</li>
+          <li><b>Desilt channel:</b> cuts volume-stage conveyance stress in single-fix exploration.</li>
+          <li><b>Chance of water collecting on streets:</b> separate 0–99 local index from Copernicus slope, built-up %, bottlenecks/km², lost lakes, drain edge density, and known flood spots (zero upstream routing).</li>
+        </ul>
+        <table><thead><tr><th>Land cover</th><th>CN</th><th>Why</th></tr></thead><tbody>
+          ${(casc.cn_table || []).map(r => `<tr><td>${esc(r.class)}</td><td><b>${r.cn}</b></td><td><small class="muted">${esc(r.rationale)}</small></td></tr>`).join('')}
+        </tbody></table>
+      </div>
     </details>`;
 
+  const glossBtn = el.querySelector('#c-glossary-btn');
+  const glossBox = el.querySelector('#c-glossary');
+  glossBtn.onclick = () => {
+    glossBox.hidden = !glossBox.hidden;
+    glossBtn.setAttribute('aria-expanded', String(!glossBox.hidden));
+  };
+
   const tierInfo = s => (
-    s >= 75 ? { label: 'Critical', cls: 'crit', col: '#8b0000' }
-      : s >= 50 ? { label: 'High', cls: 'high', col: '#d7301f' }
-        : s >= 30 ? { label: 'Moderate', cls: 'mod', col: '#c47f17' }
-          : { label: 'Low', cls: 'low', col: '#3a7d44' }
+    s >= 75 ? { label: kn ? 'ತೀವ್ರ' : 'Very High', cls: 'crit', icon: '▲', col: '#700000' }
+      : s >= 50 ? { label: kn ? 'ಹೆಚ್ಚು' : 'High', cls: 'high', icon: '▲', col: '#b32400' }
+        : s >= 30 ? { label: kn ? 'ಮಧ್ಯಮ' : 'Medium', cls: 'mod', icon: '◆', col: '#9e5a00' }
+          : { label: kn ? 'ಕಡಿಮೆ' : 'Lower', cls: 'low', icon: '●', col: '#1f6a3a' }
   );
 
   const zoomToReach = nid => {
     const rf = riverFeatById.get(nid);
     if (!rf) return;
     const cs = rf.geometry.coordinates;
-    const mid = cs[Math.floor(cs.length / 2)];
-    map.flyTo({ center: mid, zoom: 13 });
+    map.flyTo({ center: cs[Math.floor(cs.length / 2)], zoom: 13, duration: reduceMotion() ? 0 : 700 });
+  };
+
+  const paintMapFromSim = sim => {
+    if (map.getSource('cascade-net')) {
+      map.getSource('cascade-net').setData({
+        type: 'FeatureCollection',
+        features: rivers.features.map(f => ({
+          ...f,
+          properties: { ...f.properties, score: sim.scores.get(f.properties.id) ?? 0, risk_color: tierInfo(sim.scores.get(f.properties.id) ?? 0).col },
+        })),
+      });
+    }
+  };
+
+  const renderAssumptionsEditor = () => {
+    const box = el.querySelector('#p-assumptions-body');
+    const items = assumptionsState.items || [];
+    el.querySelector('#p-assump-count').textContent = items.length;
+    box.innerHTML = `
+      <p class="muted" style="margin:0 0 6px">${esc(assumptionsState.note || 'All values below are placeholders.')} <button id="p-assump-reset" type="button" class="btn ghost" style="padding:2px 8px;font-size:11px;margin-left:6px">Reset defaults</button></p>
+      <div style="max-height:240px;overflow:auto">
+        <table><thead><tr><th>Assumption <span class="badge Placeholder">placeholder</span></th><th>Value</th><th>Unit</th></tr></thead><tbody>
+          ${items.map(it => `<tr>
+            <td><small>${esc(it.name)}</small> <span class="badge Placeholder" title="${esc(it.note)}">placeholder</span></td>
+            <td><input type="number" step="any" data-assump-id="${esc(it.id)}" value="${it.value}" style="width:70px;padding:2px 4px;font:inherit;border:1px solid var(--line);border-radius:4px"></td>
+            <td><small class="muted">${esc(it.unit)}</small></td>
+          </tr>`).join('')}
+        </tbody></table>
+      </div>`;
+    box.querySelector('#p-assump-reset').onclick = () => {
+      assumptionsState = cloneAssumptions();
+      renderAssumptionsEditor();
+      runPlan({ activateMap: true });
+    };
+    box.querySelectorAll('input[data-assump-id]').forEach(inp => {
+      inp.onchange = () => {
+        const target = assumptionsState.items.find(x => x.id === inp.dataset.assumpId);
+        const v = Number(inp.value);
+        if (target && Number.isFinite(v)) target.value = v;
+        runPlan({ activateMap: true });
+      };
+    });
+  };
+
+  const renderOverridesEditor = () => {
+    const body = el.querySelector('#p-overrides-body');
+    const allCat = buildInterventionCatalogue(interventionsData, assumptionsState);
+    el.querySelector('#p-ovr-count').textContent = pinnedIds.size + excludedIds.size;
+    const q = overrideFilter.trim().toLowerCase();
+    const list = allCat
+      .filter(c => !q || c.name.toLowerCase().includes(q) || String(c.reach).includes(q) || c.type.includes(q))
+      .slice(0, 25);
+    body.innerHTML = `
+      <div class="row" style="gap:6px;margin:0 0 6px">
+        <input id="p-ovr-search" type="text" placeholder="Search lake, bottleneck or reach ID…" value="${esc(overrideFilter)}" style="flex:1;padding:4px 8px;border:1px solid var(--line);border-radius:6px;font:inherit">
+        <button id="p-ovr-clear" type="button" class="btn ghost" style="padding:3px 8px;font-size:11px">Clear all</button>
+      </div>
+      <div style="max-height:180px;overflow:auto">
+        <table><thead><tr><th>Candidate</th><th>Cost</th><th>Override</th></tr></thead><tbody>
+          ${list.map(c => {
+            const isPin = pinnedIds.has(c.id);
+            const isEx = excludedIds.has(c.id);
+            return `<tr>
+              <td><small>${esc(c.name)}</small> <small class="muted">(${esc(c.type.replace('_', ' '))})</small></td>
+              <td>₹${fmt(c.cost, 1)}L</td>
+              <td style="white-space:nowrap">
+                <button type="button" class="btn ghost p-pin-btn ${isPin ? 'active' : ''}" data-cid="${esc(c.id)}" style="padding:1px 6px;font-size:11px">${isPin ? 'Pinned' : 'Pin'}</button>
+                <button type="button" class="btn ghost p-ex-btn ${isEx ? 'active' : ''}" data-cid="${esc(c.id)}" style="padding:1px 6px;font-size:11px">${isEx ? 'Excluded' : 'Excl'}</button>
+              </td>
+            </tr>`;
+          }).join('')}
+        </tbody></table>
+      </div>`;
+    const searchInp = body.querySelector('#p-ovr-search');
+    searchInp.oninput = () => { overrideFilter = searchInp.value; renderOverridesEditor(); el.querySelector('#p-ovr-search')?.focus(); };
+    body.querySelector('#p-ovr-clear').onclick = () => { pinnedIds.clear(); excludedIds.clear(); renderOverridesEditor(); runPlan({ activateMap: true }); };
+    body.querySelectorAll('.p-pin-btn').forEach(btn => {
+      btn.onclick = () => {
+        const cid = btn.dataset.cid;
+        if (pinnedIds.has(cid)) pinnedIds.delete(cid);
+        else { pinnedIds.add(cid); excludedIds.delete(cid); }
+        renderOverridesEditor();
+        runPlan({ activateMap: true });
+      };
+    });
+    body.querySelectorAll('.p-ex-btn').forEach(btn => {
+      btn.onclick = () => {
+        const cid = btn.dataset.cid;
+        if (excludedIds.has(cid)) excludedIds.delete(cid);
+        else { excludedIds.add(cid); pinnedIds.delete(cid); }
+        renderOverridesEditor();
+        runPlan({ activateMap: true });
+      };
+    });
+  };
+
+  const readConstraints = () => {
+    const sliderRain = +el.querySelector('#c-rain').value;
+    const rainMm = forecastRainMm != null ? forecastRainMm : sliderRain;
+    const depthM = +el.querySelector('#c-depth').value;
+    const blockId = +el.querySelector('#c-block').value || null;
+    return {
+      rainMm,
+      depthM,
+      blockId,
+      budgetLakh: Math.max(0, +el.querySelector('#p-budget').value || 0),
+      deadlineDays: Math.max(1, +el.querySelector('#p-deadline').value || 1),
+      workDaysPerWeek: Math.min(7, Math.max(1, +el.querySelector('#p-workdays').value || 6)),
+      weatherLossPct: Math.min(80, Math.max(0, +el.querySelector('#p-weather').value || 0)),
+      priorityWeight: Math.max(0, +el.querySelector('#p-priority').value || 0),
+      subbasinSpread: el.querySelector('#p-spread').checked,
+      crews: Object.fromEntries(CREW_TYPES.map(ct => [ct, Math.max(0, +el.querySelector(`#p-crew-${ct}`).value || 0)])),
+      pinnedIds,
+      excludedIds,
+    };
+  };
+
+  const renderPlanResults = (plan, baselines, sweep) => {
+    const out = el.querySelector('#p-results');
+    const toggleBtn = el.querySelector('#p-map-toggle');
+    toggleBtn.textContent = planMapActive ? 'Map: After Plan' : 'Map: Baseline';
+    toggleBtn.classList.toggle('active', planMapActive);
+
+    const optML = plan.overflowAvoidedML;
+    const pctVsBot = baselines.bottlenecksFirstAvoidedML > 0
+      ? Math.round(100 * (optML - baselines.bottlenecksFirstAvoidedML) / baselines.bottlenecksFirstAvoidedML)
+      : null;
+    const pctVsRand = baselines.randomMeanAvoidedML > 0
+      ? Math.round(100 * (optML - baselines.randomMeanAvoidedML) / baselines.randomMeanAvoidedML)
+      : null;
+
+    const crewUtilHtml = CREW_TYPES.map(ct => {
+      const u = plan.crewUtilisation[ct];
+      return `<div class="crew-util">
+        <div style="display:flex;justify-content:space-between"><span><b>${esc(u.label)}</b> (${u.crews} crews)</span><span>${fmt(u.busyCrewDays, 1)} / ${fmt(u.availableCrewDays, 1)} crew-days (${u.utilisationPct}%)</span></div>
+        <div class="crew-bar"><i style="width:${u.utilisationPct}%"></i></div>
+      </div>`;
+    }).join('');
+
+    const deadD = Math.max(1, plan.constraints.deadlineDays);
+    const schedRowsHtml = plan.actions.slice(0, 14).map(a => {
+      const leftPct = Math.min(100, (100 * a.start_day) / deadD);
+      const widthPct = Math.max(4, Math.min(100 - leftPct, (100 * (a.end_day - a.start_day)) / deadD));
+      return `<div class="gantt-row">
+        <span class="gantt-lbl" title="${esc(a.crew)}: ${esc(a.name)}">#${a.rank} ${esc(a.crew)}</span>
+        <div class="gantt-track"><div class="gantt-seg" style="left:${leftPct}%;width:${widthPct}%">D${a.start_day}–${a.end_day}</div></div>
+      </div>`;
+    }).join('');
+
+    const warnHtml = plan.downstreamWarnings.length
+      ? `<div class="notice" style="border-color:var(--red);background:#fdecea">
+          <b>Downstream increase warning:</b> Clearing upstream constriction pushes more water downstream before lower pinch points are widened:
+          <ul style="margin:4px 0 0;padding-left:18px">${plan.downstreamWarnings.slice(0, 4).map(w => `<li>${esc(w.actionName)} → <b>${esc(w.reachName)} (${w.reach})</b> rises by <b>+${fmt(w.increaseML, 1)} ML</b></li>`).join('')}</ul>
+        </div>`
+      : '';
+
+    const pinWarnHtml = plan.warnings?.length
+      ? `<div class="notice">${plan.warnings.map(w => esc(w)).join('<br>')}</div>`
+      : '';
+
+    out.innerHTML = `
+      <div class="kpis">
+        <div class="kpi"><b>${fmt(plan.baselineOverflowML, 0)} → ${fmt(plan.afterOverflowML, 0)} ML</b><span>total overflow (${fmt(optML, 1)} ML avoided)</span></div>
+        <div class="kpi"><b>₹${fmt(plan.totalCostLakh, 1)} / ₹${fmt(plan.constraints.budgetLakh, 0)} L</b><span>budget used (${plan.budgetUtilisationPct}%) · makespan ${plan.schedule.makespanDays}d</span></div>
+      </div>
+      <div class="notice"><b>Binding constraint:</b> ${esc(plan.bindingConstraint.message)}</div>
+      ${warnHtml}
+      ${pinWarnHtml}
+      <div class="stopcard" style="min-height:0;padding:8px 10px">
+        <b>Plan vs simple baselines:</b> Optimiser avoids <b>${fmt(optML, 1)} ML</b> vs
+        "Most bottlenecks first" (<b>${fmt(baselines.bottlenecksFirstAvoidedML, 1)} ML</b>${pctVsBot != null ? `, <b>${pctVsBot >= 0 ? '+' : ''}${pctVsBot}%</b>` : ''}) and
+        avg of ${baselines.randomRuns} random feasible plans (seed ${baselines.seed}: <b>${fmt(baselines.randomMeanAvoidedML, 1)} ML</b>${pctVsRand != null ? `, <b>${pctVsRand >= 0 ? '+' : ''}${pctVsRand}%</b>` : ''}).
+      </div>
+      <h4>Selected Plan Actions (${plan.actions.length})</h4>
+      ${plan.actions.length ? `<div style="max-height:220px;overflow:auto">
+        <table><thead><tr><th>#</th><th>Intervention</th><th>Crew</th><th>Window</th><th>Cost</th><th>Avoided</th><th class="no-print">Edit</th></tr></thead><tbody>
+          ${plan.actions.map(a => `<tr class="click p-action-row" data-lat="${a.lat}" data-lon="${a.lon}">
+            <td><b>${a.rank}</b></td>
+            <td>${esc(a.name)}<br><small class="muted">${esc(a.type)} · Reach ${a.reach}${a.downstream_increase_ML > 0 ? ` · <span class="bad">downstream +${fmt(a.downstream_increase_ML, 1)} ML</span>` : ''}</small></td>
+            <td><small>${esc(a.crew)}</small></td>
+            <td><small>D${a.start_day}–${a.end_day}</small></td>
+            <td>₹${fmt(a.cost, 1)}L</td>
+            <td class="ok">−${fmt(a.overflow_avoided_ML, 1)} ML</td>
+            <td class="no-print"><button type="button" class="btn ghost p-excl-action" data-cid="${esc(a.id)}" style="padding:1px 6px;font-size:11px" title="Exclude and re-plan">×</button></td>
+          </tr>`).join('')}
+        </tbody></table>
+      </div>` : '<p class="muted">No actions fit the current constraints.</p>'}
+      <h4>Crew Utilisation &amp; Schedule (0–${deadD} days)</h4>
+      ${crewUtilHtml}
+      ${schedRowsHtml ? `<div style="margin:6px 0">${schedRowsHtml}${plan.actions.length > 14 ? `<small class="muted">Showing first 14 of ${plan.actions.length} scheduled tasks</small>` : ''}</div>` : ''}
+      <h4>Budget Sweep (0 to ₹${fmt(plan.constraints.budgetLakh * 2, 0)} lakh)</h4>
+      <div class="chartbox" style="height:170px"><canvas id="p-sweep-chart"></canvas></div>`;
+
+    out.querySelectorAll('.p-action-row').forEach(tr => {
+      tr.onclick = () => map.flyTo({ center: [+tr.dataset.lon, +tr.dataset.lat], zoom: 14, duration: reduceMotion() ? 0 : 700 });
+    });
+    out.querySelectorAll('.p-excl-action').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        excludedIds.add(btn.dataset.cid);
+        pinnedIds.delete(btn.dataset.cid);
+        renderOverridesEditor();
+        runPlan({ activateMap: true });
+      };
+    });
+
+    if (sweepChart) { sweepChart.destroy(); sweepChart = null; }
+    const cv = out.querySelector('#p-sweep-chart');
+    if (cv && typeof Chart !== 'undefined') {
+      sweepChart = track(new Chart(cv, {
+        type: 'line',
+        data: {
+          labels: sweep.map(pt => `₹${Math.round(pt.budgetLakh)}L`),
+          datasets: [{
+            label: 'Overflow avoided (ML)',
+            data: sweep.map(pt => pt.overflowAvoidedML),
+            borderColor: '#2b6f9e',
+            backgroundColor: '#2b6f9e22',
+            fill: true,
+            tension: 0.2,
+          }],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          plugins: { legend: { display: false }, tooltip: { callbacks: { label: x => `${fmt(x.raw, 1)} ML avoided` } } },
+        },
+      }));
+    }
+  };
+
+  let lastBaselines = null;
+  let lastSweep = null;
+  const runPlan = ({ activateMap = false } = {}) => {
+    if (!interventionsData?.candidates?.length) {
+      el.querySelector('#p-results').innerHTML = '<div class="notice">No interventions catalogue found. Run <code>python pipeline/build_vrishabhavati.py</code>.</div>';
+      return;
+    }
+    if (activateMap) planMapActive = true;
+    const constraints = readConstraints();
+    const cat = buildInterventionCatalogue(interventionsData, assumptionsState);
+    lastPlan = optimisePlan(casc, graph, cat, assumptionsState, constraints);
+    lastBaselines = runBaselines(casc, graph, cat, assumptionsState, constraints, { randomRuns: 200, seed: 42 });
+    lastSweep = runBudgetSweep(casc, graph, cat, assumptionsState, constraints, 10);
+    renderPlanResults(lastPlan, lastBaselines, lastSweep);
+    if (planMapActive) paintMapFromSim(lastPlan.afterSim);
   };
 
   const run = () => {
@@ -418,16 +1280,19 @@ export async function renderCascade(el, map) {
     const blockId = +el.querySelector('#c-block').value || null;
     el.querySelector('#c-rain-val').textContent = forecastRainMm != null ? `${fmt(rain, 1)} (forecast)` : rain;
     el.querySelector('#c-depth-val').textContent = depth.toFixed(1);
+    el.querySelectorAll('.preset-btn').forEach(b => b.classList.toggle('active', forecastRainMm == null && +b.dataset.mm === rain));
 
     const blIn = (lostHa * 10000 * depth * 1000) / 1e9;
     const blBuf = (lostBufHa * 10000 * depth * 1000) / 1e9;
-    el.querySelector('#c-lake-kpi').textContent = `Lost lakes could have held about ${blIn.toFixed(2)} billion litres.`;
-    el.querySelector('#c-lake-sub').textContent = `${fmt(lostHa, 1)} ha inside valley × ${depth.toFixed(1)} m (${blBuf.toFixed(2)}B L w/ 1.3 km buffer, deduplicated).`;
+    el.querySelector('#c-lake-kpi').textContent = kn
+      ? `ಕಳೆದುಹೋದ ಕೆರೆಗಳು ಸುಮಾರು ${blIn.toFixed(2)} ಶತಕೋಟಿ ಲೀಟರ್ ನೀರು ಹಿಡಿದಿಟ್ಟುಕೊಳ್ಳಬಹುದಿತ್ತು.`
+      : `Lost lakes could have held about ${blIn.toFixed(2)} billion litres.`;
+    el.querySelector('#c-lake-sub').textContent = `${fmt(lostHa, 1)} ha inside the valley × ${depth.toFixed(1)} m depth (${blBuf.toFixed(2)} billion litres including valley edge).`;
 
-    const refBaseline = simulateCascade(casc, graph, { rainMm: 90, blockId: null, depthM: depth });
-    const baseSim = simulateCascade(casc, graph, { rainMm: rain, blockId, depthM: depth });
+    const simOptsBase = { rainMm: rain, blockId, depthM: depth, assumptions: assumptionsState, encroachedReaches };
+    const refNormal = simulateCascade(casc, graph, { rainMm: 40, blockId: null, depthM: depth, assumptions: assumptionsState, encroachedReaches });
+    const baseSim = simulateCascade(casc, graph, simOptsBase);
 
-    // Build active intervention sets
     const restoredIds = new Set(), clearedIds = new Set(), desiltedIds = new Set();
     for (const k of activeFixes) {
       const [kind, idStr] = k.split(':');
@@ -437,38 +1302,22 @@ export async function renderCascade(el, map) {
       if (kind === 'desilt') desiltedIds.add(id);
     }
     const sim = activeFixes.size
-      ? simulateCascade(casc, graph, { rainMm: rain, blockId, depthM: depth, restoredIds, clearedIds, desiltedIds })
+      ? simulateCascade(casc, graph, { ...simOptsBase, restoredIds, clearedIds, desiltedIds })
       : baseSim;
 
-    // Rank Top 10 single interventions by downstream risk reduction against baseline
     const ranked = candidates.map(c => {
       const rSet = c.kind === 'restore' ? new Set([c.nodeId]) : new Set();
       const cSet = c.kind === 'clear' ? new Set([c.nodeId]) : new Set();
       const dSet = c.kind === 'desilt' ? new Set([c.nodeId]) : new Set();
-      const one = simulateCascade(casc, graph, { rainMm: rain, blockId, depthM: depth, restoredIds: rSet, clearedIds: cSet, desiltedIds: dSet });
+      const one = simulateCascade(casc, graph, { ...simOptsBase, restoredIds: rSet, clearedIds: cSet, desiltedIds: dSet });
       const ds = downstreamSet(graph.byId, c.nodeId);
       let riskDrop = 0;
       for (const id of ds) riskDrop += Math.max(0, (baseSim.scores.get(id) || 0) - (one.scores.get(id) || 0));
-      const baseOutlet = [...baseSim.routedM3.values()].reduce((a, b) => Math.max(a, b), 0);
-      const oneOutlet = [...one.routedM3.values()].reduce((a, b) => Math.max(a, b), 0);
       const storedML = Math.max(0, (one.storedM3.get(c.nodeId) || 0) - (baseSim.storedM3.get(c.nodeId) || 0)) / 1000;
-      const conveyedDropML = Math.max(0, (baseOutlet - oneOutlet) / 1000);
-      return { ...c, riskDrop, storedML, conveyedDropML, dsCount: ds.size };
-    }).filter(x => x.riskDrop > 0 || x.storedML > 0).sort((a, b) => b.riskDrop - a.riskDrop || b.storedML - a.storedML).slice(0, 10);
+      return { ...c, riskDrop, storedML, dsCount: ds.size };
+    }).sort((a, b) => (b.riskDrop - a.riskDrop) || (b.storedML - a.storedML)).slice(0, 10);
 
-    const colored = {
-      type: 'FeatureCollection',
-      features: rivers.features.map(f => {
-        const s = sim.scores.get(f.properties.id) ?? 0;
-        const t = tierInfo(s);
-        return { ...f, properties: { ...f.properties, risk_score: s, risk_level: t.label, risk_color: t.col } };
-      }),
-    };
-    if (map.getSource('cascade-net')) {
-      map.getSource('cascade-net').setData(colored);
-    }
-
-    // Highlight blocked reach (hop 0) and downstream propagation hop-by-hop
+    paintMapFromSim(planMapActive && lastPlan ? lastPlan.afterSim : sim);
     if (map.getSource('cascade-hops')) {
       const hopFeats = [];
       if (blockId && graph.byId.has(blockId)) {
@@ -477,12 +1326,7 @@ export async function renderCascade(el, map) {
         while (cur && graph.byId.has(cur) && !seenH.has(cur)) {
           seenH.add(cur);
           const rf = riverFeatById.get(cur);
-          if (rf) {
-            hopFeats.push({
-              ...rf,
-              properties: { ...rf.properties, hop, hop_label: hop === 0 ? 'BLOCKED' : `Hop +${hop}` },
-            });
-          }
+          if (rf) hopFeats.push({ ...rf, properties: { ...rf.properties, hop, hop_label: hop === 0 ? 'BLOCKED' : `Step ${hop}` } });
           cur = graph.byId.get(cur).next;
           hop++;
         }
@@ -492,109 +1336,138 @@ export async function renderCascade(el, map) {
 
     const totalLocalML = [...sim.localM3.values()].reduce((a, b) => a + b, 0) / 1000;
     const outletNode = casc.nodes.find(n => n.next === 0) || casc.nodes.reduce((a, b) => (sim.routedM3.get(b.id) > sim.routedM3.get(a.id) ? b : a));
-    const refOutletML = (refBaseline.routedM3.get(outletNode.id) || 0) / 1000;
-    const refHighCnt = casc.nodes.filter(n => refBaseline.scores.get(n.id) >= 50).length;
-    const refRiskSum = [...refBaseline.scores.values()].reduce((a, b) => a + b, 0);
-    const baseOutletML = (baseSim.routedM3.get(outletNode.id) || 0) / 1000;
+    const normalOutletML = Math.max(1, (refNormal.routedM3.get(outletNode.id) || 1) / 1000);
     const outletML = (sim.routedM3.get(outletNode.id) || 0) / 1000;
-    const outletM3s = (sim.routedM3.get(outletNode.id) || 0) / 86400;
+    const flowRatio = Math.max(1, outletML / normalOutletML);
+    const kengeriNode = casc.nodes.find(n => (n.wards || []).some(w => w.toLowerCase().includes('kengeri'))) || outletNode;
+    const kengeriML = (sim.routedM3.get(kengeriNode.id) || 0) / 1000;
+    const kengeriNormML = Math.max(1, (refNormal.routedM3.get(kengeriNode.id) || 1) / 1000);
+    const kengeriRatio = Math.max(1, kengeriML / kengeriNormML);
+
+    const high = casc.nodes.filter(n => sim.scores.get(n.id) >= 50).sort((a, b) => sim.scores.get(b.id) - sim.scores.get(a.id));
+    const affectedWards = [...new Set(high.flatMap(n => n.wards))];
+    const topStretch = high[0] || [...casc.nodes].sort((a, b) => sim.scores.get(b.id) - sim.scores.get(a.id))[0];
+    const topWardsTxt = affectedWards.length ? affectedWards.slice(0, 4).map(stripWardNum).join(', ') : stretchLabel(topStretch);
     const baseRiskSum = [...baseSim.scores.values()].reduce((a, b) => a + b, 0);
     const afterRiskSum = [...sim.scores.values()].reduce((a, b) => a + b, 0);
     const storedExtraML = ([...sim.storedM3.values()].reduce((a, b) => a + b, 0) - [...baseSim.storedM3.values()].reduce((a, b) => a + b, 0)) / 1000;
 
-    const high = casc.nodes.filter(n => sim.scores.get(n.id) >= 50).sort((a, b) => sim.scores.get(b.id) - sim.scores.get(a.id));
-    const crit = casc.nodes.filter(n => sim.scores.get(n.id) >= 75);
-    const affectedWards = [...new Set(high.flatMap(n => n.wards))];
-    const noAuditCount = casc.nodes.filter(n => !n.has_audit_data).length;
-    const topReach = high[0] || [...casc.nodes].sort((a, b) => sim.scores.get(b.id) - sim.scores.get(a.id))[0];
-    const topWardsTxt = affectedWards.length ? affectedWards.slice(0, 4).join(', ') : (topReach?.wards?.slice(0, 3).join(', ') || 'downstream corridor');
-    const soWhat = topReach
-      ? `Act first on <b>Reach ${topReach.id}</b> (priority ${sim.scores.get(topReach.id)}/100, routed ${fmt((sim.routedM3.get(topReach.id) || 0) / 1000, 0)} ML${topReach.bottlenecks ? `, ${topReach.bottlenecks} bottleneck(s)` : ''}${topReach.lost_lakes ? `, ${topReach.lost_lakes} lost lake(s)` : ''}) and wards <b>${esc(topWardsTxt)}</b> — ${blockId ? 'the simulated blockage amplifies downstream surge along the highlighted hops, while ' : ''}high urban CN (${topReach.cn}) and upstream convergence concentrate flow there.`
-      : '';
+    let blockedBanner = '';
+    if (blockId && graph.byId.has(blockId)) {
+      const dsWards = [];
+      let cur = blockId;
+      const seenW = new Set();
+      while (cur && graph.byId.has(cur) && !seenW.has(cur)) {
+        seenW.add(cur);
+        for (const w of graph.byId.get(cur).wards || []) {
+          const cleanW = stripWardNum(w);
+          if (!dsWards.includes(cleanW)) dsWards.push(cleanW);
+        }
+        cur = graph.byId.get(cur).next;
+      }
+      blockedBanner = `<div class="notice"><b>Blocked drain impact:</b> Extra backup flows downstream past <b>${esc(dsWards.slice(0, 5).join(', ') || stretchLabel(graph.byId.get(blockId)))}</b> (highlighted in orange/purple on the map).</div>`;
+    }
+
+    const stormWord = rain >= 140 ? (kn ? 'ಅತಿವೃಷ್ಟಿ ಮಳೆಯಲ್ಲಿ' : 'In an extreme storm') : rain >= 80 ? (kn ? 'ಭಾರಿ ಮಳೆಯಲ್ಲಿ' : 'In heavy rain') : (kn ? 'ಸಾಮಾನ್ಯ ಮಾನ್ಸೂನ್ ಮಳೆಯಲ್ಲಿ' : 'On a normal monsoon day');
+    const highLabel = pl(high.length, 'river stretch is', 'river stretches are');
+    const plainSummary = kn
+      ? `${stormWord} (${fmt(rain, 0)} ಮಿಮೀ/ದಿನ), ಕೆಂಗೇರಿ ಬಳಿಯ ನದಿ ಹರಿವು ಸಾಮಾನ್ಯಕ್ಕಿಂತ ಸುಮಾರು <b>${fmt(kengeriRatio, 1)} ಪಟ್ಟು</b> ಹೆಚ್ಚಾಗುತ್ತದೆ (${fmt(kengeriML, 0)} ಮಿಲಿಯನ್ ಲೀಟರ್). ಒಟ್ಟು <b>${high.length} ನದಿ ಭಾಗಗಳು</b> ಹೆಚ್ಚು ಅಪಾಯದ ಹಂತದಲ್ಲಿವೆ.`
+      : `${stormWord} (${fmt(rain, 0)} mm/day), the river stretch near Kengeri would carry about <b>${fmt(kengeriRatio, 1)} times</b> its normal monsoon flow (${fmt(kengeriML, 0)} million litres). <b>${high.length} ${highLabel}</b> at High risk.`;
 
     el.querySelector('#c-out').innerHTML = `
-      <div class="stopcard" style="min-height:0;padding:8px 10px">
-        <div><b>Baseline (90 mm open) vs Scenario:</b> Outlet <b>${fmt(refOutletML, 0)} → ${fmt(outletML, 0)} ML</b> · High+ reaches <b>${refHighCnt} → ${high.length}</b> · Risk sum <b>${refRiskSum} → ${afterRiskSum}</b></div>
-        <div class="muted" style="margin-top:4px"><b>So what:</b> ${soWhat}</div>
+      <div class="stopcard" id="c-plain-summary" style="min-height:0">
+        <p style="margin:0 0 6px;font-size:1rem">${plainSummary}</p>
+        <p class="muted" style="margin:0"><b>${kn ? 'ಮೊದಲು ಗಮನಿಸಬೇಕಾದ ಪ್ರದೇಶಗಳು:' : 'Act first in:'}</b> ${esc(topWardsTxt)} — ${kn ? 'ಇಲ್ಲಿ ಹೆಚ್ಚು ನೀರು ಸೇರುತ್ತದೆ ಮತ್ತು ತಡೆಗಳಿವೆ.' : 'most upstream runoff and blocked spots meet here.'}</p>
       </div>
+      ${blockedBanner}
       <div class="kpis">
-        <div class="kpi"><b>${fmt(totalLocalML, 0)} ML</b><span>total storm runoff (${fmt(totalLocalML / 1000, 2)}B L)</span></div>
-        <div class="kpi"><b>${fmt(outletM3s, 1)} m³/s</b><span>outlet 24h eq. (${fmt(outletML, 0)} ML)</span></div>
-        <div class="kpi"><b>${crit.length} / ${high.length}</b><span>critical (75+) / high+ (50+) reaches</span></div>
-        <div class="kpi"><b>${affectedWards.length}</b><span>wards in priority corridor</span></div>
+        <div class="kpi"><b>${fmt(totalLocalML, 0)} ${kn ? 'ಮಿಲಿಯನ್ ಲೀ.' : 'million litres'}</b><span>${kn ? 'ಒಟ್ಟು ಮಳೆ ನೀರು' : 'total rain falling into drains'}</span></div>
+        <div class="kpi"><b>${high.length} / ${casc.nodes.length}</b><span>${kn ? 'ಹೆಚ್ಚು ಅಪಾಯದ ಭಾಗಗಳು' : `${pl(high.length, 'stretch', 'stretches')} at High risk`}</span></div>
       </div>
-      ${activeFixes.size ? `<div class="notice">
-        <b>Active fixes (${activeFixes.size}):</b> Risk sum <b>${baseRiskSum} → ${afterRiskSum}</b> (${baseRiskSum - afterRiskSum} pts reduced) ·
-        Outlet volume <b>${fmt(baseOutletML, 0)} → ${fmt(outletML, 0)} ML</b> · Extra stored: <b>${fmt(storedExtraML, 1)} ML</b>.
-        <button id="c-clear-fixes" class="btn ghost" style="padding:3px 8px;font-size:12px;margin-left:6px">Reset fixes</button>
+      ${activeFixes.size ? `<div class="why-box">
+        <b>Fixes tested (${activeFixes.size}):</b> Overall downstream stress drops by <b>${baseRiskSum - afterRiskSum} pts</b>${storedExtraML > 0 ? ` and <b>${fmt(storedExtraML, 1)} million litres</b> is held safely in lakes` : ''}.
+        <button type="button" id="c-clear-fixes" class="btn ghost" style="margin-top:6px">Reset tested fixes</button>
       </div>` : ''}
-      <h3>What should we fix first? (Top 10)</h3>
-      <p class="muted">Click a row to zoom to the reach; toggle fixes to test baseline vs after.</p>
-      <div style="max-height:28vh;overflow:auto"><table><thead><tr><th>Fix</th><th>Intervention</th><th>Downstream drop</th></tr></thead><tbody>
-        ${ranked.map(r => {
+      <h3>${kn ? 'ಮೊದಲು ಯಾವುದನ್ನು ಸರಿಪಡಿಸಬೇಕು? (ಟಾಪ್ 10)' : 'What should we fix first? (Top 10)'}</h3>
+      <p class="muted">${kn ? 'ನಕ್ಷೆಯಲ್ಲಿ ನೋಡಲು ಒತ್ತಿ; ಪರಿಣಾಮ ನೋಡಲು ಬಾಕ್ಸ್ ಟಿಕ್ ಮಾಡಿ.' : 'Tick any fix to test how much it reduces flooding downstream. Tap the text to zoom the map.'}</p>
+      <ol class="fix-list">
+        ${ranked.map((r, idx) => {
           const on = activeFixes.has(r.key);
-          const extra = r.storedML > 0 ? `${fmt(r.storedML, 0)} ML stored` : `${r.dsCount} reaches`;
-          return `<tr class="click" data-nid="${r.nodeId}">
-            <td><input type="checkbox" data-fix="${esc(r.key)}" ${on ? 'checked' : ''} aria-label="Toggle ${esc(r.label)}"></td>
-            <td>${esc(r.label)}<br><small class="muted">${extra}</small></td>
-            <td class="ok">−${r.riskDrop} pts</td>
-          </tr>`;
+          const extra = r.storedML > 0
+            ? `${fmt(r.storedML, 0)} million litres stored`
+            : `Helps ${r.dsCount} downstream ${pl(r.dsCount, 'stretch', 'stretches')}`;
+          return `<li class="fix-item" data-nid="${r.nodeId}">
+            <input type="checkbox" data-fix="${esc(r.key)}" ${on ? 'checked' : ''} aria-label="Test fix ${idx + 1}: ${esc(r.label)}">
+            <div class="fix-body">
+              <div class="fix-top"><b>${idx + 1}. ${esc(r.label)}</b><span class="ok">−${r.riskDrop} pts</span></div>
+              <div class="muted">${esc(r.reason)} (${esc(extra)})</div>
+            </div>
+          </li>`;
         }).join('')}
-      </tbody></table></div>
-      <h3>Conveyance (routed volume) vs local waterlogging risk</h3>
-      <table><thead><tr><th>Reach (CN)</th><th>Routed conveyance</th><th>Conveyance priority</th><th>Local risk</th></tr></thead><tbody>
-        ${[...casc.nodes].sort((a, b) => sim.routedM3.get(b.id) - sim.routedM3.get(a.id)).slice(0, 8).map(n => {
-          const s = sim.scores.get(n.id);
-          const b = baseSim.scores.get(n.id);
-          const t = tierInfo(s);
-          const lr = n.local_risk_index ?? '–';
-          const lt = typeof lr === 'number' ? tierInfo(lr) : { label: '–', cls: 'muted' };
-          const rML = (sim.routedM3.get(n.id) || 0) / 1000;
-          const rM3s = (sim.routedM3.get(n.id) || 0) / 86400;
-          const delta = activeFixes.size && b !== s ? ` <small class="ok">(${s - b})</small>` : '';
-          const audTag = n.has_audit_data ? '' : ' <span class="badge NoAudit" title="Outside BBMP drain &amp; field-audit footprint">No audit data</span>';
-          return `<tr class="click" data-nid="${n.id}"><td>${esc(n.name)} <small class="muted">${n.id} · CN ${n.cn}${n.cn_assumed ? '*' : ''}</small>${audTag}</td><td><b>${fmt(rML, 0)} ML</b><br><small class="muted">${fmt(rM3s, 1)} m³/s · Q=${fmt(sim.runoffMm.get(n.id), 1)} mm</small></td><td class="${t.cls}">${s}/100${delta}<span class="tier ${t.cls}">${t.label}</span></td><td class="${lt.cls}">${lr}/100<span class="tier ${lt.cls}">${lt.label}</span></td></tr>`;
-        }).join('')}
-      </tbody></table>
-      <p class="muted" style="margin-top:8px"><b>Caveat:</b> Uncalibrated SCS-CN screening model, not a calibrated hydraulic model. ${noAuditCount} of ${casc.nodes.length} reaches have no BBMP drain/field-audit coverage — their scores reflect hydrological accumulation only, not verified safety.</p>`;
+      </ol>
+      <details style="margin-top:10px"><summary>${kn ? 'ಸಂಶೋಧಕರಿಗೆ: ವಿವರವಾದ ಅಂಕಿಅಂಶಗಳು' : 'For researchers: detailed flow &amp; street risk numbers'}</summary><div>
+        <p class="muted">Compare <b>how much water flows through here</b> (upstream + local runoff in ML and m³/s) against <b>chance of water collecting on streets</b> (local slope, concrete cover, blocked spots).</p>
+        <table><thead><tr><th>Area</th><th>Water flowing through</th><th>Flow risk</th><th>Street waterlogging</th></tr></thead><tbody>
+          ${[...casc.nodes].sort((a, b) => sim.routedM3.get(b.id) - sim.routedM3.get(a.id)).slice(0, 8).map(n => {
+            const s = sim.scores.get(n.id);
+            const t = tierInfo(s);
+            const lr = n.local_risk_index ?? '–';
+            const lt = typeof lr === 'number' ? tierInfo(lr) : { label: '–', cls: 'muted', icon: '' };
+            const rML = (sim.routedM3.get(n.id) || 0) / 1000;
+            const rM3s = (sim.routedM3.get(n.id) || 0) / 86400;
+            return `<tr class="click" data-nid="${n.id}"><td>${esc(stretchLabel(n))}</td><td><b>${fmt(rML, 0)} ML</b><br><small class="muted">${fmt(rM3s, 1)} m³/s</small></td><td class="${t.cls}"><span class="tier ${t.cls}">${t.icon} ${t.label} (${s})</span></td><td class="${lt.cls}"><span class="tier ${lt.cls}">${lt.icon} ${lt.label} (${lr})</span></td></tr>`;
+          }).join('')}
+        </tbody></table>
+        <p class="muted" style="margin-top:8px"><b>Important note:</b> Uncalibrated map estimate (${fmt(flowRatio, 1)}× outlet volume vs 40 mm day), not an exact depth meter.</p>
+      </div></details>`;
 
-    el.querySelector('#c-clear-fixes')?.addEventListener('click', () => { activeFixes.clear(); run(); });
+    el.querySelector('#c-clear-fixes')?.addEventListener('click', () => { activeFixes.clear(); planMapActive = false; run(); });
     el.querySelectorAll('input[data-fix]').forEach(cb => {
       cb.onclick = e => e.stopPropagation();
       cb.onchange = () => {
+        planMapActive = false;
         if (cb.checked) activeFixes.add(cb.dataset.fix);
         else activeFixes.delete(cb.dataset.fix);
         run();
       };
     });
-    el.querySelectorAll('tr.click[data-nid]').forEach(tr => {
-      tr.onclick = () => zoomToReach(+tr.dataset.nid);
+    el.querySelectorAll('.fix-item[data-nid], tr.click[data-nid]').forEach(node => {
+      node.onclick = () => zoomToReach(+node.dataset.nid);
     });
 
     if (forecastMeta) {
       const fBox = el.querySelector('#c-forecast-box');
       if (forecastMeta.error) {
-        fBox.innerHTML = `<div class="notice">Forecast unavailable (${esc(forecastMeta.error)}). Using manual rainfall slider (${sliderRain} mm/day).</div>`;
+        fBox.innerHTML = `<div class="notice">Weather forecast unavailable right now (${esc(forecastMeta.error)}). Using your selected rainfall (${sliderRain} mm/day).</div>`;
       } else {
-        const topWards = affectedWards.length ? affectedWards.slice(0, 4).join(', ') : (casc.nodes.find(n => n.wards?.length)?.wards.slice(0, 3).join(', ') || 'valley corridor');
-        const topCulvertReaches = [...casc.nodes].filter(n => n.bottlenecks > 0).sort((a, b) => (sim.scores.get(b.id) - sim.scores.get(a.id))).slice(0, 3).map(n => `Reach ${n.id}`).join(', ');
         const times = forecastMeta.daily.time || [];
         const sums = forecastMeta.daily.precipitation_sum || [];
-        const stHtml = (forecastMeta.stations || []).map(s => `<tr><td>${esc(s.name)}</td><td><b>${fmt(s.peakHrMm, 1)} mm/hr</b></td><td>${fmt(s.tomorrowMm, 1)} mm</td></tr>`).join('');
         fBox.innerHTML = `<div class="notice">
-          <b>Forecast ${fmt(forecastRainMm, 1)} mm/day (peak ${fmt(forecastMeta.maxPeakHrMm, 1)} mm/hr):</b> priority wards (${esc(topWards)}); clear culverts along <b>${esc(topCulvertReaches || 'audited drains')}</b> today.
-          ${stHtml ? `<table style="margin-top:6px"><thead><tr><th>Sub-valley station</th><th>Peak intensity</th><th>Tomorrow</th></tr></thead><tbody>${stHtml}</tbody></table>` : ''}
-          <div class="muted" style="margin-top:4px">Next 7 days: ${sums.map((v, idx) => `${esc((times[idx] || '').slice(5))}: ${fmt(v, 1)} mm`).join(' · ')}</div>
-          <div class="muted">Source: <span class="badge Estimated">${esc(forecastMeta.provider || 'Live Forecast')}</span> · Fetched ${esc(new Date(forecastMeta.fetchedAt).toLocaleString('en-IN'))}${forecastMeta.fromCache ? ' (cached)' : ''}</div>
+          <b>Forecast ${fmt(forecastRainMm, 1)} mm tomorrow (peak ${fmt(forecastMeta.maxPeakHrMm, 1)} mm/hr):</b> watch <b>${esc(topWardsTxt)}</b>.
+          <div class="muted" style="margin-top:4px">7-day outlook: ${sums.map((v, idx) => `${esc((times[idx] || '').slice(5))}: ${fmt(v, 1)} mm`).join(' · ')}</div>
+          <div class="muted">Source: ${esc(forecastMeta.provider || 'Live weather')}</div>
         </div>`;
       }
     }
   };
 
+  renderAssumptionsEditor();
+  renderOverridesEditor();
+
+  el.querySelectorAll('.preset-btn').forEach(btn => {
+    btn.onclick = () => {
+      forecastRainMm = null;
+      el.querySelector('#c-manual-btn').hidden = true;
+      el.querySelector('#c-rain').value = btn.dataset.mm;
+      run();
+      runPlan({ activateMap: false });
+    };
+  });
+
   el.querySelector('#c-forecast-btn').onclick = async () => {
     const btn = el.querySelector('#c-forecast-btn');
     btn.disabled = true;
-    btn.textContent = 'Fetching forecast…';
+    btn.textContent = kn ? 'ಹವಾಮಾನ ತರಲಾಗುತ್ತಿದೆ…' : 'Checking forecast…';
     try {
       const res = await fetchForecast();
       forecastMeta = res;
@@ -605,8 +1478,9 @@ export async function renderCascade(el, map) {
       forecastMeta = { error: err?.message || 'offline' };
     } finally {
       btn.disabled = false;
-      btn.textContent = "Use tomorrow's forecast";
+      btn.textContent = kn ? 'ನಾಳೆಯ ಹವಾಮಾನ ಮುನ್ಸೂಚನೆ ಬಳಸಿ' : "Use tomorrow's forecast";
       run();
+      runPlan({ activateMap: false });
     }
   };
   el.querySelector('#c-manual-btn').onclick = () => {
@@ -615,29 +1489,46 @@ export async function renderCascade(el, map) {
     el.querySelector('#c-forecast-box').innerHTML = '';
     el.querySelector('#c-manual-btn').hidden = true;
     run();
+    runPlan({ activateMap: false });
   };
   el.querySelector('#c-rain').oninput = () => {
     forecastRainMm = null;
     el.querySelector('#c-manual-btn').hidden = true;
     run();
+    runPlan({ activateMap: false });
   };
-  el.querySelector('#c-depth').oninput = run;
-  el.querySelector('#c-block').onchange = run;
+  el.querySelector('#c-depth').oninput = () => { run(); runPlan({ activateMap: false }); };
+  el.querySelector('#c-block').onchange = () => { run(); runPlan({ activateMap: false }); };
   el.querySelectorAll('.sensor-btn').forEach(btn => {
     btn.onclick = () => {
       el.querySelector('#c-block').value = btn.dataset.reach || '';
       el.querySelectorAll('.sensor-btn').forEach(b => b.classList.toggle('active', b === btn && !!btn.dataset.reach));
       run();
+      runPlan({ activateMap: false });
     };
   });
-  run();
-}
 
-export function watershedCard(p, z, upIds, upStats, includeUp, zonal) {
-  const lc = z?.lc ? Object.entries(z.lc).filter(([k]) => k !== '40').sort((a, b) => b[1] - a[1]).slice(0, 5) : [];
-  return `<h2>${esc(p.name || `Sub-basin ${p.id}`)}</h2>
-    <p><span class="badge Derived">Derived</span> <span class="muted">HydroBASINS level 12 · Pfafstetter ${esc(p.pfaf)}</span></p>
-    <label class="lrow"><input type="checkbox" id="incl-up" ${includeUp ? 'checked' : ''}> Include everything upstream (${upIds.length - 1} more)</label>
-    <div class="kpis">${stat(`${fmt(p.area_km2, 1)} km²`, 'this sub-basin')}${includeUp ? stat(`${fmt(upStats.area_km2, 1)} km²`, 'selected area') : stat(z?.rain?.normal == null ? '–' : `${fmt(z.rain.normal)} mm`, 'rainfall normal')}</div>
-    ${includeUp ? statsBlock(upStats, z?.lc, z) : z ? `<p class="muted">Population ~${fmt(z.pop)} · Elevation ${z.elev ? `${fmt(z.elev.min, 1)}–${fmt(z.elev.max, 1)} m (mean ${fmt(z.elev.mean, 1)} m, Copernicus 30 m DEM)` : '–'}${z.slope != null ? ` · Mean slope ${fmt(z.slope, 1)}°` : ''} · ${lc.length ? lc.map(([k, v]) => `${esc(k)}: ${fmt(v * 100, 1)}%`).join(', ') : ''}</p>` : '<p class="muted">No zonal statistics built yet.</p>'}`;
+  el.querySelector('#p-run-btn').onclick = () => runPlan({ activateMap: true });
+  el.querySelector('#p-map-toggle').onclick = () => {
+    planMapActive = !planMapActive;
+    if (lastPlan && lastBaselines && lastSweep) renderPlanResults(lastPlan, lastBaselines, lastSweep);
+    run();
+  };
+  el.querySelector('#p-csv-btn').onclick = () => {
+    if (!lastPlan) runPlan({ activateMap: false });
+    const csv = planToCsv(lastPlan);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `vrishabhavati_plan_${Math.round(lastPlan.constraints.rainMm)}mm.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  el.querySelector('#p-print-btn').onclick = () => window.print();
+  el.querySelectorAll('#c-plan-panel .plan-grid input').forEach(inp => {
+    inp.onchange = () => runPlan({ activateMap: true });
+  });
+
+  run();
+  runPlan({ activateMap: false });
 }
