@@ -230,12 +230,14 @@ with sync_playwright() as p:
     pg.fill("#p-budget", "400")
     pg.fill("#p-deadline", "60")
     pg.click("#p-run-btn")
-    pg.wait_for_selector("#p-results .p-action-row", timeout=5000)
+    pg.wait_for_selector("#p-results .p-top-job", timeout=5000)
     ptxt = pg.inner_text("#c-plan-panel")
-    check("placeholder" in ptxt.lower() and pg.locator("#c-plan-panel .badge.Placeholder").count() >= 5,
-          "plan: editable inputs and assumptions are visibly labelled placeholder")
-    check("Binding constraint:" in ptxt and "Plan vs simple baselines:" in ptxt and "ML avoided" in ptxt,
-          "plan: displays overflow avoided (ML), binding constraint, and baseline comparison")
+    check("placeholder" not in ptxt.lower() and pg.locator("#c-plan-panel .badge.Placeholder").count() == 0 and "example values" in ptxt.lower(),
+          "plan a3: removes placeholder text/badges and shows calm example-values note")
+    check(pg.locator("#p-plain-summary").is_visible() and "The biggest gains come from: 1)" in pg.inner_text("#p-plain-summary"),
+          "plan a1: plain summary appears first with job count, days, % cut and top 3")
+    check("Finishes day" not in ptxt and "Why the plan stops here:" in ptxt and "additional jobs would finish after the deadline" in ptxt.lower(),
+          "plan a4: non-contradictory deadline wording")
     check("Overflow avoided share:" in ptxt and "Lakes" in ptxt and "Drains" in ptxt and "Retention sites" in ptxt,
           "stage7 plan: reports share of overflow avoided from lakes vs drains vs retention sites")
     pc_txt = pg.inner_text("#c-pipe-corridor-card")
@@ -246,8 +248,20 @@ with sync_playwright() as p:
     check("active: pipe" in pg.inner_text("#c-pipe-corridor-card"),
           "stage7 cascade: toggling treat rajakaluve as pipe updates active simulation mode")
     pg.select_option("#c-corridor-mode", "corridor")
-    check(pg.locator("#p-results .p-action-row").count() >= 5 and pg.locator("#p-sweep-chart").is_visible(),
-          "plan: renders scheduled action list and 10-point budget sweep Chart.js canvas")
+    pg.wait_for_selector("#p-results .p-top-job", timeout=5000)
+    upfront_txt = pg.evaluate("""() => {
+      const r = document.getElementById('p-results').cloneNode(true);
+      r.querySelectorAll('details').forEach(d => d.remove());
+      return r.innerText;
+    }""")
+    check(not re.search(r"\d{6,}", upfront_txt) and "bottleneck_clearing" not in upfront_txt and "lake_restoration" not in upfront_txt,
+          "plan a2: hides raw reach IDs and snake_case work codes outside collapsed Technical details")
+    check(pg.locator("#p-results .p-top-job").count() == 5 and pg.evaluate("!document.getElementById('p-full-details').open"),
+          "plan a6: shows top 5 priority jobs upfront and collapses full schedule/sweep by default")
+    pg.click("#p-full-details > summary")
+    pg.wait_for_selector("#p-sweep-chart", timeout=3000)
+    check(pg.locator("#p-sweep-chart").is_visible() and "Plan vs simple baselines:" in pg.inner_text("#p-full-details"),
+          "plan a6: opening full schedule reveals baseline comparison, crew use, and 10-point budget sweep chart")
     with pg.expect_download() as dl_info:
         pg.click("#p-csv-btn")
     dl = dl_info.value
@@ -255,13 +269,75 @@ with sync_playwright() as p:
     check(csv_txt.startswith("rank,type,name,lat,lon,reach,cost,crew,start_day,end_day,overflow_avoided_ML"),
           "plan: downloads CSV with exact required columns")
 
+    # Map toggle sync (runPlan already sets Map: After Plan; toggling switches Baseline <-> After Plan)
+    check("Map: After Plan" in pg.inner_text("#p-map-toggle"), "plan a9: Generate Plan activates Map: After Plan")
+    pg.click("#p-map-toggle")
+    check("Map: Baseline" in pg.inner_text("#p-map-toggle"), "plan a9: Map toggle switches cleanly back to Baseline")
+    pg.click("#p-map-toggle")
+    check("Map: After Plan" in pg.inner_text("#p-map-toggle"), "plan a9: Map toggle switches back to After Plan")
+
+    # Start-here AI chat helper: provider display, privacy (no GPS lat/lon), disclaimer, WhatsApp/Copy
+    pg.click("#nav button[data-view='start']")
+    pg.wait_for_selector(".chip-btn[data-quick='3']", timeout=5000)
+    pg.click(".chip-btn[data-quick='3']")
+    pg.wait_for_selector("#start-ai-chat", timeout=5000)
+    chat_box_txt = pg.inner_text("#start-ai-chat")
+    check("Ask the AI helper" in chat_box_txt and "AI can make mistakes. For emergencies call 112." in chat_box_txt and pg.locator(".chat-chip-btn").count() == 3,
+          "chat b1: AI helper renders under What you can do with 3 chips and 112 disclaimer")
+    captured_chat_payload = []
+    def mock_chat_openai(r):
+        if "advise" in r.request.url:
+            captured_chat_payload.append(r.request.post_data_json)
+            return r.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({
+                    "mode": "chat",
+                    "language": "en",
+                    "provider": "openai",
+                    "model": "gpt-4o-mini",
+                    "advice": {
+                        "reply": "Keep drain grates outside your house clear and call 1533 if water backs up.",
+                        "safety_reminder": "This is a map estimate. For emergencies call 112.",
+                        "suggestions": [],
+                    },
+                }),
+            )
+        r.continue_()
+    pg.route("**/advise*", mock_chat_openai)
+    pg.click(".chat-chip-btn >> nth=0")
+    pg.wait_for_selector(".chat-msg.assistant", timeout=5000)
+    chat_log_txt = pg.inner_text("#chat-log")
+    p_sent = captured_chat_payload[-1] if captured_chat_payload else {}
+    ctx_sent = p_sent.get("context") or {}
+    check("OpenAI" in chat_log_txt and "Keep drain grates" in chat_log_txt and "lat" not in ctx_sent and "lon" not in ctx_sent,
+          "chat b2+b4: shows OpenAI provider badge and omits GPS lat/lon from ward chat payload")
+    pg.click("#chat-clear-btn")
+    check(pg.locator("#chat-log .chat-msg").count() == 0, "chat b6: Clear chat empties conversation")
+    pg.unroute("**/advise*")
+
+    # Debug health status banner (?debug)
+    dpg = b.new_page(viewport={"width": 1200, "height": 760})
+    dpg.route("**/*", route)
+    dpg.route("**/health*", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"ok": True, "providers": {"gemini": True, "openai": False}})))
+    dpg.goto("http://127.0.0.1:8766/index.html?debug")
+    dpg.wait_for_selector("#dev-health-status", timeout=15000)
+    dpg.wait_for_function("document.getElementById('dev-health-status').textContent.includes('Gemini configured: yes')", timeout=10000)
+    dh_txt = dpg.inner_text("#dev-health-status")
+    check("Gemini configured: yes" in dh_txt and "OpenAI configured: no" in dh_txt,
+          "debug c1: ?debug shows Gemini/OpenAI configured status cleanly with zero key values")
+    dpg.close()
+
     # Authority AI advice (mocked proxy) & proxy-error offline fallback
+    pg.click("#nav button[data-view='cascade']")
+    pg.wait_for_selector("#p-ai-btn", timeout=5000)
     pg.route("**/advise*", lambda r: r.fulfill(
         status=200,
         content_type="application/json",
         body=json.dumps({
             "mode": "authority",
             "language": "en",
+            "provider": "gemini",
             "model": "gemini-mock-flash",
             "advice": {
                 "summary_line": "Mock summary for 100 mm storm.",
@@ -283,8 +359,8 @@ with sync_playwright() as p:
     pg.click("#p-ai-btn")
     pg.wait_for_selector("#p-ai-box .ai-card", timeout=5000)
     aitxt = pg.inner_text("#p-ai-box")
-    check("AI-generated from our model and data. Check before acting." in aitxt and "Why?" in aitxt and "maintenance" in aitxt,
-          "advisor authority: renders mocked Gemini advice cards with Why? line and disclaimer")
+    check("AI-generated from our model and data. Check before acting." in aitxt and "Why?" in aitxt and "maintenance" in aitxt and "Gemini" in aitxt,
+          "advisor authority: renders mocked Gemini advice cards with Why? line, provider badge, and disclaimer")
 
     # Mock proxy error -> triggers offline template fallback
     pg.unroute("**/advise*")
@@ -546,22 +622,56 @@ with sync_playwright() as p:
             nav_all_ok = False
     check(nav_all_ok, "part2 mobile 360px: full-width nav on row 2 and active tab fully visible on every tab")
 
+    # Mobile 360px Plan Generator layout & >=44px tap targets
+    mpg.click("#nav button[data-view='cascade']")
+    mpg.wait_for_selector("#p-run-btn", timeout=10000)
+    mpg.click("#p-run-btn")
+    mpg.wait_for_selector("#p-plain-summary", timeout=5000)
+    plan360 = mpg.evaluate("""() => {
+      const cols = getComputedStyle(document.querySelector('#c-plan-panel .plan-grid')).gridTemplateColumns.trim().split(/\\s+/);
+      const runH = document.getElementById('p-run-btn').getBoundingClientRect().height;
+      const ov = document.documentElement.scrollWidth > document.documentElement.clientWidth;
+      return { oneCol: cols.length === 1, runH, ov };
+    }""")
+    check(plan360["oneCol"] and plan360["runH"] >= 44 and not plan360["ov"],
+          "plan a10 mobile 360px: single-column inputs, >=44px action buttons, and zero horizontal overflow")
+
     # Mobile Aa popover menu
     mpg.click("#aa-btn")
     check(mpg.locator("#font-inc").is_visible() and mpg.evaluate("document.getElementById('font-inc').getBoundingClientRect().height >= 44"),
           "part2 mobile 360px: Aa menu opens cleanly with >=44px text controls")
     mpg.click("#aa-btn")
 
-    # Kannada mode across all 6 screens at 360px (no overflow, localized text)
+    # Mobile 360px offline AI chat test in EN + Kannada mode across all 6 screens
+    mpg.click("#nav button[data-view='start']")
+    mpg.wait_for_selector(".chip-btn[data-quick='3']", timeout=5000)
+    mpg.click(".chip-btn[data-quick='3']")
+    mpg.wait_for_selector(".chat-chip-btn", timeout=5000)
+    mpg.route("**/advise*", lambda r: r.fulfill(status=404, body="Not found"))
+    mpg.click(".chat-chip-btn >> nth=0")
+    mpg.wait_for_selector("#chat-log .chat-msg.assistant", timeout=5000)
+    off_chat_ok = "offline" in mpg.inner_text("#chat-log").lower()
+    # Second click verifies static-host detection serves offline answer cleanly without extra network wait
+    mpg.click(".chat-chip-btn >> nth=1")
+    mpg.wait_for_function("document.querySelectorAll('#chat-log .chat-msg.assistant').length >= 2", timeout=5000)
+    check(off_chat_ok and mpg.locator("#chat-log .chat-msg.assistant").count() >= 2 and not mpg.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth"),
+          "chat mobile 360px: offline fallback works twice on static host with zero horizontal overflow")
+
     mpg.click("#lang-btn")
-    kn_ok = True
+    mpg.click(".chip-btn[data-quick='0']")
+    mpg.wait_for_selector("#start-ai-chat", timeout=5000)
+    mpg.fill("#chat-input", "ಭಾರಿ ಮಳೆಗೆ ಮುನ್ನ ಏನು ಮಾಡಬೇಕು?")
+    mpg.click("#chat-send-btn")
+    mpg.wait_for_selector("#chat-log .chat-msg.assistant", timeout=5000)
+    kn_chat_ok = "AI ಸಹಾಯಕರನ್ನು ಕೇಳಿ" in mpg.inner_text("#start-ai-chat") and not mpg.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
+    kn_ok = kn_chat_ok
     for view_id in ["start", "journey", "cascade", "explorer", "review", "sources"]:
         mpg.click(f"#nav button[data-view='{view_id}']")
         mpg.wait_for_timeout(300)
         ov = mpg.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
         if ov:
             kn_ok = False
-    check(kn_ok and "ಡೇಟಾಸೆಟ್" in mpg.inner_text("#panel"), "part3 mobile 360px: Kannada mode fits zero-overflow across all 6 tabs & Sources localized")
+    check(kn_ok and "ಡೇಟಾಸೆಟ್" in mpg.inner_text("#panel"), "part3 mobile 360px: Kannada mode (including AI chat) fits zero-overflow across all tabs & Sources localized")
 
     # Mobile 390px overflow + active tab check
     mpg.set_viewport_size({"width": 390, "height": 844})

@@ -1,11 +1,16 @@
-// Netlify Function & local proxy handler for Google Gemini grounded flood advice.
-// Reads GEMINI_API_KEY and GEMINI_MODEL strictly from process.env (never hardcoded, never in web/).
+// Netlify Function & local proxy handler for grounded JalaDrishti AI advice & resident chat.
+// Provider chain: Gemini (GEMINI_API_KEY) -> OpenAI fallback (OPENAI_API_KEY) -> offline template fallback.
+// Keys live strictly in process.env / injected deps.env (never in web/, logs, or responses).
 const { buildSystemPrompt, getResponseSchema } = require('./prompts');
+const { buildOfflineFallback } = require('./offline_fallback');
 
 const MAX_BODY_BYTES = 20 * 1024;
 const RATE_LIMIT_MAX = 20;
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const TIMEOUT_MS = 15 * 1000;
+const MAX_HISTORY_MESSAGES = 6;
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
 
 const ipBuckets = new Map();
 
@@ -47,9 +52,116 @@ function resetRateLimit() {
   ipBuckets.clear();
 }
 
-function sanitizeMessage(msg, apiKey) {
-  const text = String(msg || 'Unexpected server error');
-  return apiKey ? text.split(apiKey).join('[REDACTED]') : text;
+function sanitizeMessage(msg, secrets = []) {
+  let text = String(msg || 'Unexpected server error');
+  for (const s of secrets) {
+    if (s && typeof s === 'string' && s.trim()) {
+      text = text.split(s.trim()).join('[REDACTED]');
+    }
+  }
+  return text.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]').replace(/sk-[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
+}
+
+function normalizeHistory(history) {
+  if (!Array.isArray(history)) return [];
+  return history
+    .filter(m => m && typeof m === 'object' && typeof m.text === 'string' && m.text.trim())
+    .slice(-MAX_HISTORY_MESSAGES)
+    .map(m => ({
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      text: m.text.trim().slice(0, 400),
+    }));
+}
+
+function lockAuthorityWorkTypes(mode, advice, context) {
+  if (mode === 'authority' && Array.isArray(advice?.items) && Array.isArray(context?.problem_points)) {
+    const byId = new Map(context.problem_points.map(p => [String(p.id), p]));
+    advice.items = advice.items.map((item, idx) => {
+      const src = byId.get(String(item.id)) || context.problem_points[idx];
+      return src?.work_type ? { ...item, work_type: src.work_type } : item;
+    });
+  }
+  return advice;
+}
+
+async function callGemini({ fetchFn, apiKey, model, mode, language, userContent, timeoutMs }) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const geminiBody = {
+    systemInstruction: { parts: [{ text: buildSystemPrompt(mode, language) }] },
+    contents: [{ role: 'user', parts: [{ text: JSON.stringify(userContent) }] }],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: 'application/json',
+      responseSchema: getResponseSchema(mode),
+    },
+  };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetchFn(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify(geminiBody),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const errTxt = await resp.text().catch(() => '');
+      let msg = `Gemini HTTP ${resp.status}`;
+      try {
+        const ej = JSON.parse(errTxt);
+        if (ej?.error?.message) msg = `Gemini error (${resp.status}): ${ej.error.message}`;
+      } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    const data = await resp.json();
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) throw new Error('Gemini returned empty text');
+    return JSON.parse(text);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callOpenAI({ fetchFn, apiKey, model, mode, language, userContent, timeoutMs }) {
+  const endpoint = 'https://api.openai.com/v1/chat/completions';
+  const sysPrompt = `${buildSystemPrompt(mode, language)}\nRespond ONLY with a single valid JSON object.`;
+  const openAIBody = {
+    model,
+    temperature: 0.2,
+    response_format: { type: 'json_object' },
+    messages: [
+      { role: 'system', content: sysPrompt },
+      { role: 'user', content: JSON.stringify(userContent) },
+    ],
+  };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetchFn(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(openAIBody),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const errTxt = await resp.text().catch(() => '');
+      let msg = `OpenAI HTTP ${resp.status}`;
+      try {
+        const ej = JSON.parse(errTxt);
+        if (ej?.error?.message) msg = `OpenAI error (${resp.status}): ${ej.error.message}`;
+      } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    const data = await resp.json();
+    const text = data?.choices?.[0]?.message?.content;
+    if (!text) throw new Error('OpenAI returned empty content');
+    return JSON.parse(text);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function handler(event, deps = {}) {
@@ -83,9 +195,9 @@ async function handler(event, deps = {}) {
     return jsonResp(400, { error: 'JSON object body required.' });
   }
 
-  const { mode, context, question = '', language = 'en' } = payload;
-  if (mode !== 'authority' && mode !== 'citizen') {
-    return jsonResp(400, { error: 'Invalid mode. Allowed values: "authority", "citizen".' });
+  const { mode, context, question = '', history = [], language = 'en' } = payload;
+  if (mode !== 'authority' && mode !== 'citizen' && mode !== 'chat') {
+    return jsonResp(400, { error: 'Invalid mode. Allowed values: "authority", "citizen", "chat".' });
   }
   if (language !== 'en' && language !== 'kn') {
     return jsonResp(400, { error: 'Invalid language. Allowed values: "en", "kn".' });
@@ -100,113 +212,90 @@ async function handler(event, deps = {}) {
     return jsonResp(429, { error: 'Rate limit exceeded (max 20 requests per 10 minutes).' });
   }
 
-  const apiKey = String(env.GEMINI_API_KEY || '').trim();
-  const model = String(env.GEMINI_MODEL || '').trim();
+  const geminiKey = String(env.GEMINI_API_KEY || '').trim();
+  const geminiModel = String(env.GEMINI_MODEL || '').trim() || DEFAULT_GEMINI_MODEL;
+  const openaiKey = String(env.OPENAI_API_KEY || '').trim();
+  const openaiModel = String(env.OPENAI_MODEL || '').trim() || DEFAULT_OPENAI_MODEL;
+  const secrets = [geminiKey, openaiKey];
+  const timeoutMs = deps.timeoutMs || TIMEOUT_MS;
 
-  if (!apiKey) {
-    return jsonResp(500, { error: 'GEMINI_API_KEY is not set on the server environment.' });
-  }
-  if (!model) {
-    return jsonResp(500, {
-      error: 'GEMINI_MODEL is empty. Set GEMINI_MODEL in your environment (e.g. a current Gemini Flash model from Google docs).',
-    });
-  }
-
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const trimmedHistory = normalizeHistory(history);
+  const cleanQuestion = question ? String(question).slice(0, 400) : '';
   const userContent = {
     mode,
     language,
-    question: question ? String(question).slice(0, 400) : '',
+    question: cleanQuestion,
+    ...(trimmedHistory.length ? { history: trimmedHistory } : {}),
     context,
   };
 
-  const geminiBody = {
-    systemInstruction: {
-      parts: [{ text: buildSystemPrompt(mode, language) }],
-    },
-    contents: [
-      {
-        role: 'user',
-        parts: [{ text: JSON.stringify(userContent) }],
-      },
-    ],
-    generationConfig: {
-      temperature: 0.2,
-      responseMimeType: 'application/json',
-      responseSchema: getResponseSchema(mode),
-    },
-  };
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), deps.timeoutMs || TIMEOUT_MS);
-
-  try {
-    const resp = await fetchFn(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify(geminiBody),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    if (!resp.ok) {
-      const errTxt = await resp.text().catch(() => '');
-      let parsedMsg = `Gemini API returned HTTP ${resp.status}`;
-      try {
-        const ej = JSON.parse(errTxt);
-        if (ej?.error?.message) parsedMsg = `Gemini API error (${resp.status}): ${ej.error.message}`;
-      } catch {
-        // ignore non-JSON error body
-      }
-      return jsonResp(502, { error: sanitizeMessage(parsedMsg, apiKey) });
-    }
-
-    const data = await resp.json();
-    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) {
-      return jsonResp(502, { error: 'Gemini returned an empty response.' });
-    }
-
-    let advice;
+  let geminiErr = null;
+  if (geminiKey) {
     try {
-      advice = JSON.parse(text);
-    } catch {
-      return jsonResp(502, { error: 'Gemini response was not valid JSON.' });
-    }
-
-    // Deterministically enforce supplied work_type in authority mode so the AI never overrides it
-    if (mode === 'authority' && Array.isArray(advice.items) && Array.isArray(context.problem_points)) {
-      const byId = new Map(context.problem_points.map(p => [String(p.id), p]));
-      advice.items = advice.items.map((item, idx) => {
-        const src = byId.get(String(item.id)) || context.problem_points[idx];
-        return src?.work_type ? { ...item, work_type: src.work_type } : item;
+      const advice = lockAuthorityWorkTypes(
+        mode,
+        await callGemini({ fetchFn, apiKey: geminiKey, model: geminiModel, mode, language, userContent, timeoutMs }),
+        context,
+      );
+      return jsonResp(200, {
+        mode,
+        language,
+        provider: 'gemini',
+        model: geminiModel,
+        advice,
       });
+    } catch (err) {
+      geminiErr = sanitizeMessage(err?.name === 'AbortError' ? 'Gemini timed out' : err?.message, secrets);
     }
-
-    return jsonResp(200, {
-      mode,
-      language,
-      model,
-      advice,
-    });
-  } catch (err) {
-    clearTimeout(timer);
-    if (err?.name === 'AbortError') {
-      return jsonResp(504, { error: 'Gemini API request timed out after 15 seconds.' });
-    }
-    return jsonResp(502, { error: sanitizeMessage(err?.message || 'Upstream AI proxy failure', apiKey) });
+  } else {
+    geminiErr = 'GEMINI_API_KEY not configured';
   }
+
+  let openaiErr = null;
+  if (openaiKey) {
+    try {
+      const advice = lockAuthorityWorkTypes(
+        mode,
+        await callOpenAI({ fetchFn, apiKey: openaiKey, model: openaiModel, mode, language, userContent, timeoutMs }),
+        context,
+      );
+      return jsonResp(200, {
+        mode,
+        language,
+        provider: 'openai',
+        model: openaiModel,
+        fallback_from: 'gemini',
+        advice,
+      });
+    } catch (err) {
+      openaiErr = sanitizeMessage(err?.name === 'AbortError' ? 'OpenAI timed out' : err?.message, secrets);
+    }
+  } else {
+    openaiErr = 'OPENAI_API_KEY not configured';
+  }
+
+  const fb = buildOfflineFallback({ mode, context, question: cleanQuestion, language });
+  return jsonResp(200, {
+    mode,
+    language,
+    provider: 'offline',
+    model: 'offline-template',
+    banner: fb.banner,
+    fallback_reason: sanitizeMessage(`${geminiErr}; ${openaiErr}`, secrets),
+    advice: fb.advice,
+  });
 }
 
 module.exports = {
   handler,
   checkRateLimit,
   resetRateLimit,
+  normalizeHistory,
   MAX_BODY_BYTES,
   RATE_LIMIT_MAX,
   RATE_LIMIT_WINDOW_MS,
   TIMEOUT_MS,
+  MAX_HISTORY_MESSAGES,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_OPENAI_MODEL,
 };
