@@ -1,0 +1,11 @@
+# Large raw downloads & intermediate cache (~1 GB; exceeds GitHub 100 MB file limit)
+Files/data_raw/
+data_raw/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# OS metadata
+.DS_Store
+Thumbs.db
