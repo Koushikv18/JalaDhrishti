@@ -1,7 +1,7 @@
-import { loadJSON, esc } from './data.js';
+import { loadJSON, esc, buildTopology, upstreamLevels, downstreamIds, lineFC, weightedStats, upstreamWatersheds } from './data.js';
 import { LAYERS, THEMES, RASTERS, addLayer, layerIds, setOpacity } from './layers.js';
 import { renderStory, stopStory } from './story.js';
-import { renderReview, featureCard, destroyCharts } from './panels.js';
+import { renderReview, featureCard, destroyCharts, reachCard, watershedCard } from './panels.js';
 
 const BOUNDS = [[73.999, 15.741], [75.85, 16.454]]; // Ghataprabha basin extent
 const panel = document.getElementById('panel');
@@ -17,15 +17,24 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
 map.addControl(new maplibregl.FullscreenControl(), 'bottom-left');
 
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const EMPTY = { type: 'FeatureCollection', features: [] };
+let traceTimer = null, includeUp = false, selected = null;
+
+// Open the page with #debug to reach the map and API from the console (used by tests/e2e.py).
+if (location.hash === '#debug') window.jala = { map, state: null };
+
 const api = {
-  state,
+  map, state,
   available: id => loaded.has(id),
   setScene(ids, cam) {
     for (const L of LAYERS) if (loaded.has(L.id)) vis(L, ids.includes(L.id));
     syncPanel();
-    if (cam) map.easeTo({ ...cam, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1200 });
+    if (cam) map.easeTo({ ...cam, duration: reduceMotion ? 0 : 1200 });
   },
 };
+
+if (window.jala) window.jala.state = state;
 
 const vis = (L, on) => layerIds(L).forEach(id => map.getLayer(id) && map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'));
 
@@ -38,6 +47,7 @@ map.on('load', async () => {
     note.hidden = false;
     note.innerHTML = 'No map layers in <code>web/data/</code> yet. Run <code>pipeline/run_all.sh</code> to build them. Rainfall charts and Data Review already work.';
   }
+  initTraceOverlays();
   wireInteractions();
   buildLayerPanel();
   setView('journey');
@@ -46,12 +56,12 @@ map.on('load', async () => {
 // ---- views -----------------------------------------------------------------------------
 function setView(v) {
   state.view = v;
-  stopStory(); destroyCharts(); story = null;
+  stopStory(); destroyCharts(); story = null; clearTrace();
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
   if (v === 'journey') { story = api; renderStory(panel, api); }
   else if (v === 'explorer') {
     api.setScene(LAYERS.filter(L => L.on).map(L => L.id), { pitch: 0, bearing: 0 });
-    panel.innerHTML = `<h2>Explorer</h2><p>Switch layers on and off with the <b>Layers</b> button, then click a feature on the map for its details.</p><div id="detail"></div>`;
+    panel.innerHTML = `<h2>Explorer</h2><p>Switch layers on and off with the <b>Layers</b> button, then click a feature on the map. Click a <b>river reach</b> to trace everything upstream (amber) and the path to the Krishna (red), or a <b>watershed</b> for its statistics, optionally including everything upstream.</p><div id="detail"></div>`;
   } else if (v === 'review') { api.setScene(['rain_stations', 'basin'], { pitch: 0, bearing: 0 }); renderReview(panel); }
   else renderSources();
 }
@@ -100,14 +110,71 @@ const lb = document.getElementById('layers-btn'), lp = document.getElementById('
 lb.onclick = () => { lp.hidden = !lp.hidden; lb.setAttribute('aria-expanded', String(!lp.hidden)); };
 
 // ---- map interaction -----------------------------------------------------------------------
+// Explorer selection overlays: amber = everything upstream, red = path down to the Krishna.
+function initTraceOverlays() {
+  map.addSource('sel-ws', { type: 'geojson', data: EMPTY });
+  map.addLayer({ id: 'sel-ws', source: 'sel-ws', type: 'fill', paint: { 'fill-color': '#e08a00', 'fill-opacity': 0.28 } });
+  map.addLayer({ id: 'sel-ws-edge', source: 'sel-ws', type: 'line', paint: { 'line-color': '#b36b00', 'line-width': 2 } });
+  for (const [id, color] of [['trace-up', '#e08a00'], ['trace-down', '#c0392b']]) {
+    map.addSource(id, { type: 'geojson', data: EMPTY });
+    map.addLayer({ id, source: id, type: 'line', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': color, 'line-width': 3.5 } });
+  }
+}
+function clearTrace() {
+  clearInterval(traceTimer); selected = null;
+  for (const id of ['sel-ws', 'trace-up', 'trace-down']) map.getSource(id)?.setData(EMPTY);
+}
+
+async function traceReach(feature) {
+  const rivers = await loadJSON('rivers.geojson'); if (!rivers) return;
+  const topo = (traceReach.topo ??= buildTopology(rivers));
+  const id = feature.properties.id, p = topo.byId.get(id)?.properties ?? feature.properties;
+  const levels = upstreamLevels(topo, id), upIds = levels.flat(), down = downstreamIds(topo, id);
+  clearTrace(); selected = { kind: 'reach', id };
+  map.getSource('trace-down').setData(lineFC(topo, down));
+  const upSrc = map.getSource('trace-up');
+  if (reduceMotion || levels.length < 2) upSrc.setData(lineFC(topo, upIds));
+  else { // draw outward from the click, one hop-level at a time (about 1.2 s in total)
+    let n = 0; const step = Math.max(1, Math.ceil(levels.length / 24));
+    traceTimer = setInterval(() => { n += step; upSrc.setData(lineFC(topo, levels.slice(0, n).flat())); if (n >= levels.length) clearInterval(traceTimer); }, 50);
+  }
+  const zonal = await loadJSON('zonal.json');
+  const stats = zonal ? weightedStats(topo, upIds, zonal) : null;
+  panel.querySelector('#detail').innerHTML = reachCard(p, { up: upIds.length, down: down.length }, stats);
+}
+
+async function selectWatershed(feature, withUp) {
+  const wsFC = loaded.get('watersheds'); if (!wsFC) return;
+  const id = feature.properties.id, ids = upstreamWatersheds(wsFC, id), set = new Set(withUp ? ids : [id]);
+  clearTrace(); selected = { kind: 'ws', id };
+  map.getSource('sel-ws').setData({ type: 'FeatureCollection', features: wsFC.features.filter(f => set.has(f.properties.id)) });
+  const zonal = await loadJSON('zonal.json'), rivers = await loadJSON('rivers.geojson');
+  let upStats = null;
+  if (withUp && rivers && zonal) { // watersheds are whole, so weight every reach inside the selection fully
+    const topo = (traceReach.topo ??= buildTopology(rivers));
+    upStats = weightedStats(topo, [...topo.byId.values()].filter(f => set.has(f.properties.ws)).map(f => f.properties.id), zonal);
+  }
+  const box = panel.querySelector('#detail');
+  box.innerHTML = watershedCard(feature.properties, zonal?.watersheds?.[id], ids, upStats, withUp);
+  box.querySelector('#incl-up').onchange = e => { includeUp = e.target.checked; selectWatershed(feature, includeUp); };
+}
+
+const KIND_RANK = { circle: 0, line: 1, fill: 2, choropleth: 3 };
 function wireInteractions() {
   const ids = LAYERS.filter(L => loaded.has(L.id)).map(L => L.id);
   map.on('click', e => {
-    const hit = map.queryRenderedFeatures(e.point, { layers: ids.filter(id => map.getLayoutProperty(id, 'visibility') === 'visible') })[0];
-    if (!hit) return;
-    const L = LAYERS.find(x => x.id === hit.layer.id);
     if (state.view === 'journey') return;
-    panel.innerHTML = featureCard(L, hit.properties);
+    const { x, y } = e.point, visible = ids.filter(id => map.getLayoutProperty(id, 'visibility') === 'visible');
+    // A small hit box so thin river lines are easy to click; points win over lines, lines over areas.
+    const hits = map.queryRenderedFeatures([[x - 6, y - 6], [x + 6, y + 6]], { layers: visible });
+    if (!hits.length) return;
+    hits.sort((a, b) => KIND_RANK[LAYERS.find(l => l.id === a.layer.id).kind] - KIND_RANK[LAYERS.find(l => l.id === b.layer.id).kind]);
+    const hit = hits[0], L = LAYERS.find(x => x.id === hit.layer.id);
+    const box = panel.querySelector('#detail') ?? panel;
+    if (state.view === 'explorer' && L.id === 'rivers') return traceReach(hit);
+    if (state.view === 'explorer' && L.id === 'watersheds') return selectWatershed(hit, includeUp);
+    clearTrace();
+    box.innerHTML = featureCard(L, hit.properties);
   });
   ids.forEach(id => { map.on('mouseenter', id, () => (map.getCanvas().style.cursor = 'pointer')); map.on('mouseleave', id, () => (map.getCanvas().style.cursor = '')); });
 }

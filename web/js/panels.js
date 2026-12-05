@@ -2,6 +2,7 @@
 import { loadJSON, esc, fmt } from './data.js';
 
 const charts = [];
+export const track = c => (charts.push(c), c);
 export function destroyCharts() { while (charts.length) charts.pop().destroy(); }
 
 export function barChart(canvas, labels, values, { label, color = '#2b6f9e', highlight = null, hiColor = '#c47f17', unit = 'mm' } = {}) {
@@ -45,4 +46,35 @@ export function featureCard(layer, props) {
   return `<h2>${esc(props.name || props.Name || layer.name)}</h2>
     <p><span class="badge ${layer.prov}">${layer.prov}</span> <span class="muted">${esc(layer.name)}</span></p>
     <table><tbody>${rows}</tbody></table>`;
+}
+
+// ---- Explorer: river reach and watershed panels ----------------------------------------------
+const stat = (v, label) => `<div class="kpi"><b>${v}</b><span>${label}</span></div>`;
+
+function statsBlock(s) {
+  if (!s) return '<p class="muted">Per-watershed statistics (<code>zonal.json</code>) are not built yet, so only the network figures are shown.</p>';
+  return `<div class="kpis">${[
+    stat(fmt(s.area_km2), 'km² weighted area'), stat(s.rain_normal_mm == null ? '–' : `${fmt(s.rain_normal_mm)} mm`, 'rainfall normal (CHIRPS)'),
+    stat(s.elev_mean_m == null ? '–' : `${fmt(s.elev_mean_m)} m`, 'mean elevation'), stat(fmt(s.population), 'people (WorldPop)'),
+    stat(s.cropland_pct == null ? '–' : `${fmt(s.cropland_pct)}%`, 'cropland'), stat(s.watersheds.length, 'watersheds above 5% weight'),
+  ].join('')}</div>`;
+}
+
+export function reachCard(p, trace, stats) {
+  return `<h2>${esc(p.name || `River reach ${p.id}`)}</h2>
+    <p><span class="badge Derived">Derived</span> <span class="muted">HydroRIVERS reach ${esc(p.id)} · Strahler order ${esc(p.ord)}</span></p>
+    <p><span class="swatch up"></span>Upstream network (${trace.up} reaches) <span class="swatch down"></span>Path to the Krishna (${trace.down} reaches, ${fmt(p.to_mouth_km, 1)} km)</p>
+    <div class="kpis">${stat(`${fmt(p.up_km2)} km²`, 'exact upstream area')}${stat(p.q_mod == null ? '–' : `${fmt(p.q_mod, 1)} m³/s`, 'modelled long-term mean flow')}</div>
+    <p class="muted">Flow is a global-model estimate (<span class="badge Modelled">Modelled</span>), not a measurement.</p>
+    <h3>Upstream area statistics</h3>${statsBlock(stats)}
+    <p class="muted">Each watershed counts in proportion to how much of it drains to this reach (README §5.2).</p>`;
+}
+
+export function watershedCard(p, z, upIds, upStats, includeUp) {
+  const lc = z?.lc ? Object.entries(z.lc).sort((a, b) => b[1] - a[1]).slice(0, 4) : [];
+  return `<h2>Watershed ${esc(p.id)}</h2>
+    <p><span class="badge Derived">Derived</span> <span class="muted">HydroBASINS level 10 · Pfafstetter ${esc(p.pfaf)}</span></p>
+    <label class="lrow"><input type="checkbox" id="incl-up" ${includeUp ? 'checked' : ''}> Include everything upstream (${upIds.length - 1} more)</label>
+    <div class="kpis">${stat(`${fmt(p.area_km2)} km²`, 'this watershed')}${includeUp ? stat(`${fmt(upStats.area_km2)} km²`, 'selected area') : stat(z?.rain?.normal == null ? '–' : `${fmt(z.rain.normal)} mm`, 'rainfall normal')}</div>
+    ${includeUp ? statsBlock(upStats) : z ? `<p class="muted">Elevation ${z.elev ? `${fmt(z.elev.min)}–${fmt(z.elev.max)} m` : '–'} · slope ${fmt(z.slope, 1)}° · ${lc.length ? lc.map(([k, v]) => `${esc(k)}: ${fmt(v * 100)}%`).join(', ') : ''}</p>` : '<p class="muted">No zonal statistics built yet.</p>'}`;
 }

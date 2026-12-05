@@ -29,7 +29,7 @@ cd web && python3 -m http.server 8000
 
 `web/` is a static site with no build step and no server code. All data is pre-built in `web/data/` (about 7 MB). A first visit downloads about 2.4 MB including map tiles; hidden layers load only when switched on. MapLibre GL JS and Chart.js load from public CDNs. The base map is OpenFreeMap, which needs no API key, and the satellite view uses Esri World Imagery.
 
-> **Repository status:** `web/` now holds the full front end (`index.html`, `css/`, `js/`). It runs without a build step and shows layers only when their file exists in `web/data/`. The repo currently ships one generated data file, `web/data/rain_summary.json` (built offline by `pipeline/09_rain_summary.py` from the KWRIS workbook). That powers the rainfall chapter and Data Review. The map layers, rasters, `story.json` and `validation.json` still have to be generated with `pipeline/run_all.sh` on a machine with internet access. The Water Journey droplet animation, groundwater time-lapse and Explorer upstream tracing (§3.2–3.3) are not implemented yet; Explorer currently shows feature details on click.
+> **Repository status:** `web/` holds the full front end (`index.html`, `css/`, `js/`). It runs without a build step and shows layers only when their file exists in `web/data/`. The repo ships one generated data file, `web/data/rain_summary.json` (built offline by `pipeline/09_rain_summary.py` from the KWRIS workbook). The map layers, rasters, `story.json` and `validation.json` still have to be generated with `pipeline/run_all.sh` on a machine with internet access and committed. The Water Journey droplet animation (ch. 4), the groundwater time-lapse (ch. 5) and Explorer upstream tracing (river reaches and watersheds) are implemented and covered by a browser test (`tests/e2e.py`), but only against **synthetic fixtures** because the real data could not be downloaded in the build environment. They have not yet been seen with real data. Still not built: Chapter 1's CHIRPS recolouring, Chapter 2's terrain orbit, Chapter 3's animated diagram, Chapter 6's count-ups and bars, and the raster layers.
 
 For a public link, host `web/` on a static host such as GitHub Pages, Netlify or Cloudflare Pages. These compress files and cache them close to visitors. `python3 -m http.server` does neither, so it is slow when shared through a tunnel.
 
@@ -485,6 +485,8 @@ PYTHON=.venv/bin/python pipeline/run_all.sh
 
 ## 9. Limitations and next steps
 
+- **Feature status.** Implemented: the droplet journey (ch. 4), groundwater time-lapse (ch. 5), Explorer upstream tracing and watershed selection with *include everything upstream*. Tested only on synthetic data (`tests/`). Not built: the Explorer rainfall slider and legends, per-station detail panels (rain, reservoir, discharge, well), the ch. 1 year-by-year grid recolouring, the ch. 2 terrain orbit, the ch. 3 diagram, ch. 6 count-ups, and the raster layers (§3.6).
+
 - **No water balance yet.** The dashboard shows how much rain falls and what reservoirs report, not how much becomes runoff, is consumed or leaves the basin. That needs a runoff model, withdrawal records and return flows.
 - **The split between runoff, infiltration and evapotranspiration** (ch. 3) is conceptual, not measured.
 - **OSM layers are incomplete**, especially small tanks and canals. Industry layers show mapped presence, not water use.
@@ -509,3 +511,7 @@ PYTHON=.venv/bin/python pipeline/run_all.sh
   - Add the area actually irrigated each season from Bhuvan land use, inside the India-WRIS command areas.
   - Add runoff modelling for a first water-balance estimate.
   - Set station-specific rainfall ceilings and add the double-mass (S8) check.
+
+## 10. Testing
+
+`python tests/e2e.py` runs the app in headless Chromium (needs `playwright`, its Chromium, and `npm`). It serves MapLibre and Chart.js from a local npm install instead of the CDNs, swaps the base map for a blank style, and replaces the map layers with **synthetic** fixtures from `tests/make_fixtures.py` (written to `/tmp`, never to `web/data/`). It checks the droplet journey, the time-lapse, river and watershed tracing, overlay cleanup, and that the console stays free of errors. Opening the page with `#debug` exposes `window.jala` (the map) for this test. A passing run proves the code paths work, not that the real data looks right.
