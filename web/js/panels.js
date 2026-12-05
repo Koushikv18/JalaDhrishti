@@ -180,6 +180,42 @@ export function simulateCascade(casc, graph, { rainMm, blockId = null, depthM = 
   return { runoffMm, localM3, routedM3, storedM3, scores };
 }
 
+function downstreamSet(byId, startId) {
+  const s = new Set();
+  let cur = startId;
+  while (cur && byId.has(cur) && !s.has(cur)) {
+    s.add(cur);
+    cur = byId.get(cur).next;
+  }
+  return s;
+}
+
+function buildCandidates(casc) {
+  const out = [];
+  for (const n of casc.nodes) {
+    if ((n.lost_lake_ha || 0) > 0) {
+      const topName = n.lost_lake_top?.[0]?.name;
+      out.push({
+        key: `restore:${n.id}`, kind: 'restore', nodeId: n.id,
+        label: `Restore lost lakes (${fmt(n.lost_lake_ha, 1)} ha${topName ? ` · e.g. ${topName}` : ''})`,
+      });
+    }
+    if ((n.bottlenecks || 0) > 0) {
+      out.push({
+        key: `clear:${n.id}`, kind: 'clear', nodeId: n.id,
+        label: `Clear ${n.bottlenecks} bottleneck(s) · Reach ${n.id}`,
+      });
+    }
+    if (n.has_audit_data || (n.drains || 0) > 0) {
+      out.push({
+        key: `desilt:${n.id}`, kind: 'desilt', nodeId: n.id,
+        label: `De-silt channel · Reach ${n.id}`,
+      });
+    }
+  }
+  return out;
+}
+
 export async function renderCascade(el, map) {
   const [casc, rivers] = await Promise.all([loadJSON('cascade.json'), loadJSON('rivers.geojson')]);
   if (!casc?.nodes?.length || !rivers?.features?.length) {
@@ -191,6 +227,9 @@ export async function renderCascade(el, map) {
   const ls = casc.lake_storage;
   const lostHa = ls?.lost?.area_inside_basin_ha ?? 0;
   const lostBufHa = ls?.lost?.area_with_buffer_union_ha ?? 0;
+  const candidates = buildCandidates(casc);
+  const activeFixes = new Set();
+  const riverFeatById = new Map(rivers.features.map(f => [f.properties.id, f]));
 
   el.innerHTML = `<h2>AQUA CASCADE Simulator</h2>
     <p class="muted"><span class="badge Derived">SCS-CN Physics</span> Runoff depth &amp; routed volume (L, m³/s 24h eq.) from ESA WorldCover CN (<b>assumption</b>: HSG C, AMC II) + HydroRIVERS accumulation.</p>
@@ -209,8 +248,13 @@ export async function renderCascade(el, map) {
       ${sorted.map(n => `<option value="${n.id}">${esc(n.name)} (${n.id} · ${fmt(n.up_km2, 1)} km² · CN ${n.cn}${n.cn_assumed ? '*' : ''})</option>`).join('')}
     </select>
     <div id="c-out"></div>
-    <details style="margin-top:10px"><summary>SCS Curve Number assumptions (HSG C, AMC II)</summary>
-      <div><p class="muted">Assumptions: Hydrologic Soil Group C (moderately high runoff potential), Antecedent Moisture Condition II (normal). Reaches outside <code>tif1.tif</code> use assumed CN = ${casc.assumptions?.outside_wc_cn ?? 82} (*).</p>
+    <details style="margin-top:10px"><summary>How this is computed (interventions &amp; SCS-CN)</summary>
+      <div><p class="muted"><b>SCS-CN assumptions:</b> Hydrologic Soil Group C, Antecedent Moisture Condition II; reaches outside <code>tif1.tif</code> use assumed CN = ${casc.assumptions?.outside_wc_cn ?? 82} (*).</p>
+      <ul class="muted" style="padding-left:18px;margin:4px 0">
+        <li><b>Restore lost lake (assumption):</b> adds storage = <code>lost_lake_ha × 10,000 × depth_m</code> m³ at the reach (capped at 85% of reach inflow), cutting routed volume downstream.</li>
+        <li><b>Clear bottleneck (assumption):</b> sets audited high-severity bottlenecks on the reach to 0, removing local obstruction stress.</li>
+        <li><b>De-silt reach (assumption):</b> applies a 0.65 multiplier (35% reduction) to the reach's volume-stage conveyance stress.</li>
+      </ul>
       <table><thead><tr><th>WorldCover class</th><th>CN</th><th>Hydrologic rationale</th></tr></thead><tbody>
         ${(casc.cn_table || []).map(r => `<tr><td>${esc(r.class)}</td><td><b>${r.cn}</b></td><td><small class="muted">${esc(r.rationale)}</small></td></tr>`).join('')}
       </tbody></table></div>
@@ -222,6 +266,14 @@ export async function renderCascade(el, map) {
         : s >= 30 ? { label: 'Moderate', cls: 'mod', col: '#c47f17' }
           : { label: 'Low', cls: 'low', col: '#3a7d44' }
   );
+
+  const zoomToReach = nid => {
+    const rf = riverFeatById.get(nid);
+    if (!rf) return;
+    const cs = rf.geometry.coordinates;
+    const mid = cs[Math.floor(cs.length / 2)];
+    map.flyTo({ center: mid, zoom: 13 });
+  };
 
   const run = () => {
     const rain = +el.querySelector('#c-rain').value;
@@ -235,7 +287,36 @@ export async function renderCascade(el, map) {
     el.querySelector('#c-lake-kpi').textContent = `Lost lakes could have held about ${blIn.toFixed(2)} billion litres.`;
     el.querySelector('#c-lake-sub').textContent = `${fmt(lostHa, 1)} ha inside valley × ${depth.toFixed(1)} m (${blBuf.toFixed(2)}B L w/ 1.3 km buffer, deduplicated).`;
 
-    const sim = simulateCascade(casc, graph, { rainMm: rain, blockId, depthM: depth });
+    const baseSim = simulateCascade(casc, graph, { rainMm: rain, blockId, depthM: depth });
+
+    // Build active intervention sets
+    const restoredIds = new Set(), clearedIds = new Set(), desiltedIds = new Set();
+    for (const k of activeFixes) {
+      const [kind, idStr] = k.split(':');
+      const id = +idStr;
+      if (kind === 'restore') restoredIds.add(id);
+      if (kind === 'clear') clearedIds.add(id);
+      if (kind === 'desilt') desiltedIds.add(id);
+    }
+    const sim = activeFixes.size
+      ? simulateCascade(casc, graph, { rainMm: rain, blockId, depthM: depth, restoredIds, clearedIds, desiltedIds })
+      : baseSim;
+
+    // Rank Top 10 single interventions by downstream risk reduction against baseline
+    const ranked = candidates.map(c => {
+      const rSet = c.kind === 'restore' ? new Set([c.nodeId]) : new Set();
+      const cSet = c.kind === 'clear' ? new Set([c.nodeId]) : new Set();
+      const dSet = c.kind === 'desilt' ? new Set([c.nodeId]) : new Set();
+      const one = simulateCascade(casc, graph, { rainMm: rain, blockId, depthM: depth, restoredIds: rSet, clearedIds: cSet, desiltedIds: dSet });
+      const ds = downstreamSet(graph.byId, c.nodeId);
+      let riskDrop = 0;
+      for (const id of ds) riskDrop += Math.max(0, (baseSim.scores.get(id) || 0) - (one.scores.get(id) || 0));
+      const baseOutlet = [...baseSim.routedM3.values()].reduce((a, b) => Math.max(a, b), 0);
+      const oneOutlet = [...one.routedM3.values()].reduce((a, b) => Math.max(a, b), 0);
+      const storedML = Math.max(0, (one.storedM3.get(c.nodeId) || 0) - (baseSim.storedM3.get(c.nodeId) || 0)) / 1000;
+      const conveyedDropML = Math.max(0, (baseOutlet - oneOutlet) / 1000);
+      return { ...c, riskDrop, storedML, conveyedDropML, dsCount: ds.size };
+    }).filter(x => x.riskDrop > 0 || x.storedML > 0).sort((a, b) => b.riskDrop - a.riskDrop || b.storedML - a.storedML).slice(0, 10);
 
     const colored = {
       type: 'FeatureCollection',
@@ -251,13 +332,16 @@ export async function renderCascade(el, map) {
 
     const totalLocalML = [...sim.localM3.values()].reduce((a, b) => a + b, 0) / 1000;
     const outletNode = casc.nodes.find(n => n.next === 0) || casc.nodes.reduce((a, b) => (sim.routedM3.get(b.id) > sim.routedM3.get(a.id) ? b : a));
+    const baseOutletML = (baseSim.routedM3.get(outletNode.id) || 0) / 1000;
     const outletML = (sim.routedM3.get(outletNode.id) || 0) / 1000;
     const outletM3s = (sim.routedM3.get(outletNode.id) || 0) / 86400;
+    const baseRiskSum = [...baseSim.scores.values()].reduce((a, b) => a + b, 0);
+    const afterRiskSum = [...sim.scores.values()].reduce((a, b) => a + b, 0);
+    const storedExtraML = ([...sim.storedM3.values()].reduce((a, b) => a + b, 0) - [...baseSim.storedM3.values()].reduce((a, b) => a + b, 0)) / 1000;
 
     const high = casc.nodes.filter(n => sim.scores.get(n.id) >= 50).sort((a, b) => sim.scores.get(b.id) - sim.scores.get(a.id));
     const crit = casc.nodes.filter(n => sim.scores.get(n.id) >= 75);
     const affectedWards = [...new Set(high.flatMap(n => n.wards))];
-    const floodAtRisk = high.reduce((a, n) => a + n.flood_spots, 0);
     const noAuditCount = casc.nodes.filter(n => !n.has_audit_data).length;
 
     el.querySelector('#c-out').innerHTML = `
@@ -267,19 +351,51 @@ export async function renderCascade(el, map) {
         <div class="kpi"><b>${crit.length} / ${high.length}</b><span>critical (75+) / high+ (50+) reaches</span></div>
         <div class="kpi"><b>${affectedWards.length}</b><span>wards in priority corridor</span></div>
       </div>
-      <p class="muted"><b>Preventive actions:</b> clear solid-waste &amp; culvert bottlenecks in priority reaches; monitor ${floodAtRisk} nearby flood hotspots.</p>
-      ${affectedWards.length ? `<p class="muted"><b>Priority wards:</b> ${affectedWards.slice(0, 8).map(esc).join(', ')}</p>` : ''}
+      ${activeFixes.size ? `<div class="notice">
+        <b>Active fixes (${activeFixes.size}):</b> Risk sum <b>${baseRiskSum} → ${afterRiskSum}</b> (${baseRiskSum - afterRiskSum} pts reduced) ·
+        Outlet volume <b>${fmt(baseOutletML, 0)} → ${fmt(outletML, 0)} ML</b> · Extra stored: <b>${fmt(storedExtraML, 1)} ML</b>.
+        <button id="c-clear-fixes" class="btn ghost" style="padding:3px 8px;font-size:12px;margin-left:6px">Reset fixes</button>
+      </div>` : ''}
+      <h3>What should we fix first? (Top 10)</h3>
+      <p class="muted">Click a row to zoom to the reach; toggle fixes to test baseline vs after.</p>
+      <div style="max-height:28vh;overflow:auto"><table><thead><tr><th>Fix</th><th>Intervention</th><th>Downstream drop</th></tr></thead><tbody>
+        ${ranked.map(r => {
+          const on = activeFixes.has(r.key);
+          const extra = r.storedML > 0 ? `${fmt(r.storedML, 0)} ML stored` : `${r.dsCount} reaches`;
+          return `<tr class="click" data-nid="${r.nodeId}">
+            <td><input type="checkbox" data-fix="${esc(r.key)}" ${on ? 'checked' : ''} aria-label="Toggle ${esc(r.label)}"></td>
+            <td>${esc(r.label)}<br><small class="muted">${extra}</small></td>
+            <td class="ok">−${r.riskDrop} pts</td>
+          </tr>`;
+        }).join('')}
+      </tbody></table></div>
+      <h3>Routed reach runoff &amp; priority</h3>
       <table><thead><tr><th>Reach (CN)</th><th>Routed flow</th><th>Priority</th></tr></thead><tbody>
-        ${[...casc.nodes].sort((a, b) => sim.routedM3.get(b.id) - sim.routedM3.get(a.id)).slice(0, 10).map(n => {
+        ${[...casc.nodes].sort((a, b) => sim.routedM3.get(b.id) - sim.routedM3.get(a.id)).slice(0, 8).map(n => {
           const s = sim.scores.get(n.id);
+          const b = baseSim.scores.get(n.id);
           const t = tierInfo(s);
           const rML = (sim.routedM3.get(n.id) || 0) / 1000;
           const rM3s = (sim.routedM3.get(n.id) || 0) / 86400;
+          const delta = activeFixes.size && b !== s ? ` <small class="ok">(${s - b})</small>` : '';
           const audTag = n.has_audit_data ? '' : ' <span class="badge NoAudit" title="Outside BBMP drain &amp; field-audit footprint">No audit data</span>';
-          return `<tr><td>${esc(n.name)} <small class="muted">${n.id} · CN ${n.cn}${n.cn_assumed ? '*' : ''}</small>${audTag}</td><td><b>${fmt(rML, 0)} ML</b><br><small class="muted">${fmt(rM3s, 1)} m³/s · Q=${fmt(sim.runoffMm.get(n.id), 1)} mm</small></td><td class="${t.cls}">${s}/100<span class="tier ${t.cls}">${t.label}</span></td></tr>`;
+          return `<tr class="click" data-nid="${n.id}"><td>${esc(n.name)} <small class="muted">${n.id} · CN ${n.cn}${n.cn_assumed ? '*' : ''}</small>${audTag}</td><td><b>${fmt(rML, 0)} ML</b><br><small class="muted">${fmt(rM3s, 1)} m³/s · Q=${fmt(sim.runoffMm.get(n.id), 1)} mm</small></td><td class="${t.cls}">${s}/100${delta}<span class="tier ${t.cls}">${t.label}</span></td></tr>`;
         }).join('')}
       </tbody></table>
       <p class="muted" style="margin-top:8px"><b>Caveat:</b> Uncalibrated SCS-CN screening model, not a calibrated hydraulic model. ${noAuditCount} of ${casc.nodes.length} reaches have no BBMP drain/field-audit coverage — their scores reflect hydrological accumulation only, not verified safety.</p>`;
+
+    el.querySelector('#c-clear-fixes')?.addEventListener('click', () => { activeFixes.clear(); run(); });
+    el.querySelectorAll('input[data-fix]').forEach(cb => {
+      cb.onclick = e => e.stopPropagation();
+      cb.onchange = () => {
+        if (cb.checked) activeFixes.add(cb.dataset.fix);
+        else activeFixes.delete(cb.dataset.fix);
+        run();
+      };
+    });
+    el.querySelectorAll('tr.click[data-nid]').forEach(tr => {
+      tr.onclick = () => zoomToReach(+tr.dataset.nid);
+    });
   };
 
   el.querySelector('#c-rain').oninput = run;
