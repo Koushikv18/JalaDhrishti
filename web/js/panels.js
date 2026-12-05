@@ -16,41 +16,49 @@ export function barChart(canvas, labels, values, { label, color = '#2b6f9e', hig
 }
 
 export async function renderReview(el) {
-  const [rain, gr] = await Promise.all([loadJSON('rain_summary.json'), loadJSON('grievances_summary.json')]);
+  const [rain, gr, wardsFC] = await Promise.all([
+    loadJSON('rain_summary.json'),
+    loadJSON('grievances_summary.json'),
+    loadJSON('wards.geojson'),
+  ]);
   if (!rain && !gr) {
     el.innerHTML = '<div class="notice">Summary files not built yet. Run <code>python pipeline/build_vrishabhavati.py</code>.</div>';
     return;
   }
-  const elNinoRows = (rain?.rows || []).filter(r => r.el_nino === 'Y');
-  const laNinaRows = (rain?.rows || []).filter(r => r.la_nina === 'Y');
+  const rows = rain?.rows || [];
+  const elNino = rows.filter(r => r.el_nino === 'Y' && r.total != null);
+  const laNina = rows.filter(r => r.la_nina === 'Y' && r.total != null);
+  const neutral = rows.filter(r => r.el_nino !== 'Y' && r.la_nina !== 'Y' && r.total != null);
   const avg = arr => (arr.length ? arr.reduce((a, b) => a + b.total, 0) / arr.length : null);
 
-  el.innerHTML = `<h2>Rain &amp; Grievances</h2>
-    ${rain ? `<h3>Rainfall (1901–2025) <span class="badge Observed">Observed</span></h3>
-      <p class="muted">${esc(rain.note)}</p>
+  // Join ward area for per-km2 density ranking
+  const normW = s => String(s || '').toLowerCase().replace(/^\d+\s*-\s*/, '').replace(/\bward\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const wardArea = new Map((wardsFC?.features || []).map(f => [normW(f.properties.name), f.properties.area_km2]));
+  const rankedWards = (gr?.vrish_wards || []).map((w, idx) => {
+    const a = wardArea.get(normW(w.ward));
+    return { ...w, rank: idx + 1, area_km2: a, per_km2: a ? w.water_drain / a : null };
+  });
+
+  el.innerHTML = `<h2>Rain &amp; Grievances Analysis</h2>
+    ${rain ? `<h3>El Niño / La Niña vs Neutral (1901–2025) <span class="badge Observed">Observed</span></h3>
       <div class="kpis">
-        <div class="kpi"><b>${fmt(rain.lpa_mm)} mm</b><span>1991–2020 Long Period Average</span></div>
-        <div class="kpi"><b>${fmt(rain.wettest_year?.mm)} mm</b><span>wettest year (${rain.wettest_year?.year})</span></div>
-        <div class="kpi"><b>${fmt(avg(elNinoRows))} mm</b><span>mean in El Niño years (${elNinoRows.length})</span></div>
-        <div class="kpi"><b>${fmt(avg(laNinaRows))} mm</b><span>mean in La Niña years (${laNinaRows.length})</span></div>
+        <div class="kpi"><b>${fmt(avg(elNino))} mm</b><span>El Niño mean (${elNino.length} yrs)</span></div>
+        <div class="kpi"><b>${fmt(avg(laNina))} mm</b><span>La Niña mean (${laNina.length} yrs)</span></div>
+        <div class="kpi"><b>${fmt(avg(neutral))} mm</b><span>Neutral mean (${neutral.length} yrs)</span></div>
+        <div class="kpi"><b>${fmt(rain.lpa_mm)} mm</b><span>1991–2020 LPA</span></div>
       </div>
-      <b>Monthly normal (1991–2020 LPA, mm)</b><div class="chartbox"><canvas id="c-rmonth"></canvas></div>` : ''}
-    ${gr ? `<h3>Civic Grievances (${esc(gr.date_range[0])} to ${esc(gr.date_range[1])}) <span class="badge Observed">Observed</span></h3>
-      <div class="kpis">
-        <div class="kpi"><b>${fmt(gr.total_complaints)}</b><span>total BBMP complaints</span></div>
-        <div class="kpi"><b>${fmt(gr.water_drain_complaints)}</b><span>water, drain, lake &amp; stagnation</span></div>
-        <div class="kpi"><b>${fmt(gr.vrish_ward_water_complaints)}</b><span>in matched Vrishabhavati wards</span></div>
-        <div class="kpi"><b>${fmt(gr.water_closed_pct, 1)}%</b><span>water/drain closure rate</span></div>
-      </div>
-      <b>Water &amp; drain complaints by month</b><div class="chartbox"><canvas id="c-gmonth"></canvas></div>
+      <div class="chartbox"><canvas id="c-enso"></canvas></div>` : ''}
+    ${gr ? `<h3>Monthly Rain Normal vs 2025 Water/Drain Complaints <span class="badge Derived">Comparison</span></h3>
+      <p class="muted">Jan–Jun 2025 BBMP complaints (${fmt(gr.total_complaints)} total; ${fmt(gr.water_drain_complaints)} water/drain/lake) plotted against 1991–2020 monthly rainfall normal.</p>
+      <div class="chartbox"><canvas id="c-gmonth"></canvas></div>
       <h3>Top water &amp; drain complaint types</h3>
       <table><thead><tr><th>Category / Sub-category</th><th>Count</th></tr></thead><tbody>
         ${gr.top_water_subcategories.map(r => `<tr><td>${esc(r.category)} · <small class="muted">${esc(r.sub_category)}</small></td><td>${fmt(r.count)}</td></tr>`).join('')}
       </tbody></table>
-      <h3>Matched Vrishabhavati wards</h3>
-      <p class="muted">Click any ward to download a shareable PNG report card.</p>
-      <div style="max-height:36vh;overflow:auto"><table><thead><tr><th>Ward</th><th>Water/Drain</th><th>Total</th><th>Closed</th><th>Card</th></tr></thead><tbody>
-        ${gr.vrish_wards.map(w => `<tr><td>${esc(w.ward)}</td><td>${fmt(w.water_drain)}</td><td>${fmt(w.total)}</td><td>${fmt(w.closed_pct, 1)}%</td><td><button class="btn ghost ward-png" data-ward="${esc(w.ward)}" data-wd="${w.water_drain}" data-tot="${w.total}" data-cl="${w.closed_pct}" style="padding:2px 7px;font-size:11px">PNG</button></td></tr>`).join('')}
+      <h3>Vrishabhavati Ward Ranking (${rankedWards.length} drain-matched wards)</h3>
+      <p class="muted">Ranked by water/drain complaints; export any ward as a shareable PNG card.</p>
+      <div style="max-height:36vh;overflow:auto"><table><thead><tr><th>#</th><th>Ward</th><th>Water/Drain</th><th>/km²</th><th>Closed</th><th>Card</th></tr></thead><tbody>
+        ${rankedWards.map(w => `<tr><td>${w.rank}</td><td>${esc(w.ward)}</td><td>${fmt(w.water_drain)}</td><td>${w.per_km2 != null ? fmt(w.per_km2, 1) : '–'}</td><td>${fmt(w.closed_pct, 1)}%</td><td><button class="btn ghost ward-png" data-ward="${esc(w.ward)}" data-wd="${w.water_drain}" data-tot="${w.total}" data-cl="${w.closed_pct}" style="padding:2px 7px;font-size:11px">PNG</button></td></tr>`).join('')}
       </tbody></table></div>` : ''}`;
 
   el.querySelectorAll('.ward-png').forEach(btn => {
@@ -64,10 +72,27 @@ export async function renderReview(el) {
 
   destroyCharts();
   if (rain) {
-    barChart(el.querySelector('#c-rmonth'), ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'], rain.monthly_normal_mm, { label: 'mm', color: '#3a7d44' });
+    barChart(el.querySelector('#c-enso'), ['El Niño', 'Neutral', 'La Niña', '1991–2020 LPA'], [avg(elNino), avg(neutral), avg(laNina), rain.lpa_mm], { label: 'mm/yr', color: '#2b6f9e' });
   }
-  if (gr) {
-    barChart(el.querySelector('#c-gmonth'), gr.months, gr.monthly_water, { label: 'Complaints', color: '#b3402f', unit: 'complaints' });
+  if (gr && rain) {
+    const rainJanJun = rain.monthly_normal_mm.slice(0, gr.months.length);
+    const c = new Chart(el.querySelector('#c-gmonth'), {
+      data: {
+        labels: gr.months,
+        datasets: [
+          { type: 'bar', label: 'Water/drain complaints', data: gr.monthly_water, backgroundColor: '#b3402f', yAxisID: 'y' },
+          { type: 'line', label: 'Monthly rain normal (mm)', data: rainJanJun, borderColor: '#2b6f9e', backgroundColor: '#2b6f9e', tension: 0.25, yAxisID: 'y1' },
+        ],
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        scales: {
+          y: { position: 'left', title: { display: true, text: 'complaints' } },
+          y1: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'rain normal (mm)' } },
+        },
+      },
+    });
+    charts.push(c);
   }
 }
 
