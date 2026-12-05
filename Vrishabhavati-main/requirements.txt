@@ -1,0 +1,7 @@
+geopandas
+fiona
+pandas
+shapely
+lxml
+pyproj
+rtree

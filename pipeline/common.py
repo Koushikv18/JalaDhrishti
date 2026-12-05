@@ -12,17 +12,16 @@ WORK = RAW / "_work"  # intermediate products shared between steps
 for d in (RAW, OUT, WORK):
     d.mkdir(parents=True, exist_ok=True)
 
-# --- Study area: Ghataprabha sub-basin of the Krishna (KWRIS BasinID=7, SubbasinID=225) ---
-BASIN_NAME = "Ghataprabha"
-PARENT_BASIN = "Krishna"
-KWRIS_BASIN_ID, KWRIS_SUBBASIN_ID = 7, 225
-HYBAS_L7_ID = 4071097210      # HydroBASINS level-7 unit == whole Ghataprabha catchment (8,661 km2)
-HYBAS_PFAF_PREFIX = "4536660"  # Pfafstetter code of that unit; nested L8/L10 units start with it
-MOUTH_REACH_ID = 41285550      # HydroRIVERS reach just upstream of the Krishna confluence
+# --- Study area: Vrishabhavati sub-basin (Arkavathi / Cauvery basin, Bengaluru, Karnataka) ---
+BASIN_NAME = "Vrishabhavati"
+PARENT_BASIN = "Cauvery (via Arkavathi)"
+HYBAS_VRISH_IDS = [4121591230, 4121591400]  # HydroBASINS level-12 sub-basins (285.6 km2)
+MOUTH_REACH_ID = 41351251                   # HydroRIVERS reach at the Vrishabhavati outlet
 
-# Basin bounds are (73.999, 15.741, 75.850, 16.454); keep a margin for context layers.
-BBOX = (73.80, 15.55, 76.05, 16.65)        # minx, miny, maxx, maxy
-CONTEXT_BBOX = (73.40, 15.00, 76.80, 17.20)  # wider window for neighbouring basins / Krishna main stem
+# Vrishabhavati bounds are approx (77.395, 12.859, 77.592, 13.042); keep a small margin for context.
+BBOX = (77.37, 12.84, 77.62, 13.06)         # minx, miny, maxx, maxy
+CONTEXT_BBOX = (77.25, 12.65, 77.82, 13.20)
+SOURCE_DIR = ROOT / "Vrishabhavati-main"
 
 UA = "JalaDrishti-hackathon/0.1 (sub-basin explorer)"
 

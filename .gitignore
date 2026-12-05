@@ -2,7 +2,8 @@
 Files/data_raw/
 data_raw/
 
-# Python cache
+# Python cache / venv
+.venv/
 __pycache__/
 *.py[cod]
 

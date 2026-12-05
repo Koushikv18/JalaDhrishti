@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>JalaDrishti · Ghataprabha sub-basin explorer</title>
-<meta name="description" content="Interactive map and guided story of the Ghataprabha sub-basin (Krishna basin, Karnataka).">
+<title>JalaDrishti · Vrishabhavati valley explorer</title>
+<meta name="description" content="Interactive map and guided story of the Vrishabhavati valley sub-basin (Arkavathi / Cauvery basin, Bengaluru).">
 <link rel="icon" href="img/favicon.png">
 <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -14,11 +14,12 @@
 </head>
 <body>
 <header class="topbar">
-  <img class="logo" src="img/logo.png" alt="JalaDrishti">
+  <img class="logo" src="img/logo.png" alt="JalaDrishti · Vrishabhavati">
   <nav id="nav" aria-label="Views">
-    <button data-view="journey" class="active">Water Journey</button>
+    <button data-view="journey" class="active">Valley Story</button>
+    <button data-view="cascade">Cascade Simulator</button>
     <button data-view="explorer">Explorer</button>
-    <button data-view="review">Data Review</button>
+    <button data-view="review">Rain &amp; Grievances</button>
     <button data-view="sources">Sources</button>
   </nav>
 </header>
@@ -27,10 +28,10 @@
     <div id="map"></div>
     <button id="layers-btn" class="mapbtn" aria-expanded="false">Layers</button>
     <div id="layer-panel" class="floating" hidden></div>
-    <input id="search" class="mapsearch" type="search" placeholder="Search gauges, reservoirs, wells, rivers…" autocomplete="off" aria-label="Search the map">
+    <input id="search" class="mapsearch" type="search" placeholder="Search drains, lakes, flood spots, parks…" autocomplete="off" aria-label="Search the map">
     <ul id="search-results" class="floating results" hidden></ul>
     <div class="mapctl">
-      <button id="whole" title="Whole basin">⌂</button>
+      <button id="whole" title="Whole Vrishabhavati valley">⌂</button>
       <button id="shot" title="Save map as PNG">📷</button>
     </div>
     <div id="map-note" class="map-note" hidden></div>
