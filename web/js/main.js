@@ -199,7 +199,19 @@ async function renderSources() {
   const v = await loadJSON('validation.json');
   const rows = v ? (Array.isArray(v) ? v : (v.checks || [])) : null;
   const gv = v?.grievance_validation;
-  const fmtSp = r => (r && r.rho != null ? `ρ = ${r.rho} (N = ${r.n}, p = ${r.p_value})` : `insufficient data (N = ${r?.n ?? 0})`);
+  const fmtSp = r => (r && r.rho != null ? `ρ=${r.rho}, p=${r.p_value} (n=${r.n})` : `n=${r?.n ?? 0}`);
+  const valRow = (lbl, lObj, rObj) => `<tr><td>${lbl}</td><td><b>${esc(fmtSp(lObj))}</b></td><td>${esc(fmtSp(rObj))}</td></tr>`;
+  const loc = gv?.local_waterlogging_index;
+  const rte = gv?.routed_conveyance_index;
+  const drv = gv?.driver_correlations_per_km2;
+  const drvLabels = {
+    slope_deg: 'Mean DEM slope (°)',
+    built_frac: 'WorldCover built-up fraction',
+    bneck_km2: 'Audit bottlenecks / km²',
+    fv_km2: 'Flood + vulnerable spots / km²',
+    lost_frac: 'Lost lake area fraction',
+    typ_km_km2: 'Drain typology km / km²',
+  };
   const cardsHtml = SOURCE_CARDS.map(c => `<div class="source-card">
     <div class="src-top">
       <b>${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.title)} ↗</a>` : esc(c.title)}</b>
@@ -212,15 +224,22 @@ async function renderSources() {
   panel.innerHTML = `<h2>Sources &amp; Methodology</h2>
     <p>Every layer carries a provenance badge so measured data is not mistaken for an estimate or visual reference.</p>
     <p>${['Observed', 'Derived', 'Estimated', 'Modelled', 'Reference'].map(b => `<span class="badge ${b}">${b}</span>`).join(' ')}</p>
-    <div class="notice"><b>Transparency note:</b> <code>Terrain hillshade (DEM)</code> (<code>mod-foundation_DEM.tif</code>) is a <b>Reference / visual only</b> RGBA hillshade and cannot be measured from. All river elevation profiles, sub-basin elevation ranges, and terrain slopes are computed from <b>Copernicus GLO-30 (30 m) DEM</b>. The <b>AQUA CASCADE</b> simulator uses uncalibrated SCS-CN runoff physics (HSG C, AMC II assumptions), not a calibrated hydraulic flood model.</div>
+    <div class="notice"><b>Transparency note:</b> <code>Terrain hillshade (DEM)</code> (<code>mod-foundation_DEM.tif</code>) is a <b>Reference / visual only</b> RGBA hillshade and cannot be measured from. All river elevation profiles, sub-basin elevation ranges, and terrain slopes are computed from <b>Copernicus GLO-30 (30 m) DEM</b>. The <b>AQUA CASCADE</b> simulator splits uncalibrated SCS-CN routed conveyance volume from area-normalised local waterlogging risk.</div>
     <details open><summary>Validation (grievances vs index)</summary><div>
-      ${gv ? `<p class="muted">${esc(gv.method)}</p>
-        <table><thead><tr><th>Metric</th><th>Spearman rank correlation</th></tr></thead><tbody>
-          <tr><td>Raw water/drain complaints</td><td><b>${esc(fmtSp(gv.raw_counts))}</b></td></tr>
-          <tr><td>Normalised per ward area (km²)</td><td><b>${esc(fmtSp(gv.per_ward_area_km2))}</b></td></tr>
-          <tr><td>Normalised per 10k population</td><td><b>${esc(fmtSp(gv.per_10k_population))}</b></td></tr>
+      ${gv && loc && rte ? `<p><b>Diagnosis:</b> ${esc(gv.diagnosis)}</p>
+        <p class="muted">${esc(gv.method)}</p>
+        <table><thead><tr><th>BBMP water/drain complaints</th><th>Local waterlogging risk</th><th>Routed conveyance index</th></tr></thead><tbody>
+          ${valRow('Jan–Jun 2025 · Raw counts', loc.all_jan_jun?.raw_counts, rte.all_jan_jun?.raw_counts)}
+          ${valRow('Jan–Jun 2025 · Per km²', loc.all_jan_jun?.per_ward_area_km2, rte.all_jan_jun?.per_ward_area_km2)}
+          ${valRow('Jan–Jun 2025 · Per 10k pop', loc.all_jan_jun?.per_10k_population, rte.all_jan_jun?.per_10k_population)}
+          ${valRow('May–Jun onset · Raw counts', loc.monsoon_may_jun?.raw_counts, rte.monsoon_may_jun?.raw_counts)}
+          ${valRow('May–Jun onset · Per km²', loc.monsoon_may_jun?.per_ward_area_km2, rte.monsoon_may_jun?.per_ward_area_km2)}
+          ${valRow('May–Jun onset · Per 10k pop', loc.monsoon_may_jun?.per_10k_population, rte.monsoon_may_jun?.per_10k_population)}
         </tbody></table>
-        <p class="muted" style="margin-top:6px"><b>Limits:</b> ${esc(gv.limits)}</p>` : '<span class="muted">Run <code>build_vrishabhavati.py</code> to compute validation.</span>'}
+        ${drv ? `<details style="margin-top:6px"><summary>Single physical drivers vs complaints / km² (n=38)</summary><div><table><thead><tr><th>Local driver</th><th>Jan–Jun 2025</th><th>May–Jun onset</th></tr></thead><tbody>
+          ${Object.entries(drv).map(([k, val]) => `<tr><td>${esc(drvLabels[k] || k)}</td><td>${esc(fmtSp(val.vs_all_per_km2))}</td><td>${esc(fmtSp(val.vs_mayjun_per_km2))}</td></tr>`).join('')}
+        </tbody></table></div></details>` : ''}
+        <div class="notice" style="margin-top:8px"><b>Did the local index validate?</b> No — it removes the misleading negative bias of routed downstream volume, but correlations with BBMP complaints remain near zero (all p &gt; 0.05). ${esc(gv.limits)}</div>` : '<span class="muted">Run <code>build_vrishabhavati.py</code> to compute validation.</span>'}
     </div></details>
     <h3>Dataset &amp; Platform Credits</h3>
     ${cardsHtml}

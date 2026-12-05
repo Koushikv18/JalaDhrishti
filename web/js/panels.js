@@ -148,9 +148,11 @@ export function featureCard(layer, props) {
     .map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('');
   const wardBtn = layer.id === 'wards' && props.total_complaints != null
     ? `<p><button class="btn ghost" id="feat-ward-png">Download Ward Card (PNG)</button></p>` : '';
+  const wardSummary = layer.id === 'wards' && props.local_risk_index != null
+    ? `<div class="notice" style="padding:6px 10px"><b>Local waterlogging risk:</b> ${esc(props.local_risk_index)}/100 · Slope ${esc(props.slope_deg)}° · Built-up ${esc(props.built_up_pct)}%</div>` : '';
   return `<h2>${esc(props.name || props.Name || layer.name)}</h2>
     <p><span class="badge ${layer.prov}">${esc(badge)}</span> <span class="muted">${esc(layer.name)}</span></p>
-    ${wardBtn}
+    ${wardSummary}${wardBtn}
     <table><tbody>${rows}</tbody></table>`;
 }
 
@@ -339,7 +341,7 @@ export async function renderCascade(el, map) {
   let forecastMeta = null;
 
   el.innerHTML = `<h2>AQUA CASCADE Simulator</h2>
-    <p class="muted"><span class="badge Derived">SCS-CN Physics</span> <b>How to read this:</b> Pick a storm depth (or fetch tomorrow's forecast) and optionally block a reach to see SCS-CN runoff accumulate downstream (<code>ML</code> and 24-hour <code>m³/s</code> equivalent). Colours show priority from Low (green) to Critical (dark red); use the Top 10 table below to test which single fixes cut downstream risk most.</p>
+    <p class="muted"><span class="badge Derived">SCS-CN Physics</span> <b>How to read this:</b> Pick a storm depth (or fetch tomorrow's forecast) and optionally block a reach to inspect two split outputs: <b>(1) Conveyance / routed downstream volume</b> (<code>ML</code>, 24-hour <code>m³/s</code> equivalent, and downstream conveyance priority) and <b>(2) Local waterlogging risk</b> (area-normalised local drivers, no upstream flow). Colours show priority from Low (green) to Critical (dark red); use the Top 10 table below to test single fixes.</p>
     <div class="notice" style="padding:7px 10px">
       <b id="c-lake-kpi">Lost lakes could have held about – billion litres.</b>
       <div class="muted" id="c-lake-sub"></div>
@@ -366,6 +368,7 @@ export async function renderCascade(el, map) {
         <li><b>Restore lost lake (assumption):</b> adds storage = <code>lost_lake_ha × 10,000 × depth_m</code> m³ at the reach (capped at 85% of reach inflow), cutting routed volume downstream.</li>
         <li><b>Clear bottleneck (assumption):</b> sets audited high-severity bottlenecks on the reach to 0, removing local obstruction stress.</li>
         <li><b>De-silt reach (assumption):</b> applies a 0.65 multiplier (35% reduction) to the reach's volume-stage conveyance stress.</li>
+        <li><b>Local waterlogging risk (split metric):</b> 0–99 score per reach/ward built solely from area-normalised local drivers (slope, built-up %, bottleneck density, lost-lake fraction, drain-typology density, flood/vulnerable point density) with zero upstream runoff accumulation.</li>
       </ul>
       <table><thead><tr><th>WorldCover class</th><th>CN</th><th>Hydrologic rationale</th></tr></thead><tbody>
         ${(casc.cn_table || []).map(r => `<tr><td>${esc(r.class)}</td><td><b>${r.cn}</b></td><td><small class="muted">${esc(r.rationale)}</small></td></tr>`).join('')}
@@ -517,17 +520,19 @@ export async function renderCascade(el, map) {
           </tr>`;
         }).join('')}
       </tbody></table></div>
-      <h3>Routed reach runoff &amp; priority</h3>
-      <table><thead><tr><th>Reach (CN)</th><th>Routed flow</th><th>Priority</th></tr></thead><tbody>
+      <h3>Conveyance (routed volume) vs local waterlogging risk</h3>
+      <table><thead><tr><th>Reach (CN)</th><th>Routed conveyance</th><th>Conveyance priority</th><th>Local risk</th></tr></thead><tbody>
         ${[...casc.nodes].sort((a, b) => sim.routedM3.get(b.id) - sim.routedM3.get(a.id)).slice(0, 8).map(n => {
           const s = sim.scores.get(n.id);
           const b = baseSim.scores.get(n.id);
           const t = tierInfo(s);
+          const lr = n.local_risk_index ?? '–';
+          const lt = typeof lr === 'number' ? tierInfo(lr) : { label: '–', cls: 'muted' };
           const rML = (sim.routedM3.get(n.id) || 0) / 1000;
           const rM3s = (sim.routedM3.get(n.id) || 0) / 86400;
           const delta = activeFixes.size && b !== s ? ` <small class="ok">(${s - b})</small>` : '';
           const audTag = n.has_audit_data ? '' : ' <span class="badge NoAudit" title="Outside BBMP drain &amp; field-audit footprint">No audit data</span>';
-          return `<tr class="click" data-nid="${n.id}"><td>${esc(n.name)} <small class="muted">${n.id} · CN ${n.cn}${n.cn_assumed ? '*' : ''}</small>${audTag}</td><td><b>${fmt(rML, 0)} ML</b><br><small class="muted">${fmt(rM3s, 1)} m³/s · Q=${fmt(sim.runoffMm.get(n.id), 1)} mm</small></td><td class="${t.cls}">${s}/100${delta}<span class="tier ${t.cls}">${t.label}</span></td></tr>`;
+          return `<tr class="click" data-nid="${n.id}"><td>${esc(n.name)} <small class="muted">${n.id} · CN ${n.cn}${n.cn_assumed ? '*' : ''}</small>${audTag}</td><td><b>${fmt(rML, 0)} ML</b><br><small class="muted">${fmt(rM3s, 1)} m³/s · Q=${fmt(sim.runoffMm.get(n.id), 1)} mm</small></td><td class="${t.cls}">${s}/100${delta}<span class="tier ${t.cls}">${t.label}</span></td><td class="${lt.cls}">${lr}/100<span class="tier ${lt.cls}">${lt.label}</span></td></tr>`;
         }).join('')}
       </tbody></table>
       <p class="muted" style="margin-top:8px"><b>Caveat:</b> Uncalibrated SCS-CN screening model, not a calibrated hydraulic model. ${noAuditCount} of ${casc.nodes.length} reaches have no BBMP drain/field-audit coverage — their scores reflect hydrological accumulation only, not verified safety.</p>`;
