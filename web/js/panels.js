@@ -216,6 +216,27 @@ function buildCandidates(casc) {
   return out;
 }
 
+const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast?latitude=12.95&longitude=77.50&daily=precipitation_sum&timezone=Asia%2FKolkata&forecast_days=7';
+const FORECAST_CACHE_KEY = 'aqua_openmeteo_v1';
+
+async function fetchForecast() {
+  try {
+    const cached = JSON.parse(localStorage.getItem(FORECAST_CACHE_KEY) || 'null');
+    if (cached && (Date.now() - cached.fetchedAt) < 30 * 60 * 1000 && Array.isArray(cached.daily?.precipitation_sum)) {
+      return { ...cached, fromCache: true };
+    }
+  } catch { /* ignore storage errors */ }
+  const resp = await fetch(FORECAST_URL);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const json = await resp.json();
+  if (!Array.isArray(json?.daily?.precipitation_sum) || json.daily.precipitation_sum.length < 2) {
+    throw new Error('Unexpected Open-Meteo payload');
+  }
+  const payload = { daily: json.daily, fetchedAt: Date.now(), fromCache: false };
+  try { localStorage.setItem(FORECAST_CACHE_KEY, JSON.stringify(payload)); } catch { /* ignore */ }
+  return payload;
+}
+
 export async function renderCascade(el, map) {
   const [casc, rivers] = await Promise.all([loadJSON('cascade.json'), loadJSON('rivers.geojson')]);
   if (!casc?.nodes?.length || !rivers?.features?.length) {
@@ -230,6 +251,8 @@ export async function renderCascade(el, map) {
   const candidates = buildCandidates(casc);
   const activeFixes = new Set();
   const riverFeatById = new Map(rivers.features.map(f => [f.properties.id, f]));
+  let forecastRainMm = null;
+  let forecastMeta = null;
 
   el.innerHTML = `<h2>AQUA CASCADE Simulator</h2>
     <p class="muted"><span class="badge Derived">SCS-CN Physics</span> Runoff depth &amp; routed volume (L, m³/s 24h eq.) from ESA WorldCover CN (<b>assumption</b>: HSG C, AMC II) + HydroRIVERS accumulation.</p>
@@ -240,6 +263,11 @@ export async function renderCascade(el, map) {
         <input id="c-depth" type="range" min="0.5" max="2.0" step="0.1" value="1.0" aria-label="Assumed lake depth">
       </label>
     </div>
+    <div class="row" style="align-items:center;flex-wrap:wrap">
+      <button id="c-forecast-btn" class="btn">Use tomorrow's forecast</button>
+      <button id="c-manual-btn" class="btn ghost" hidden>Back to slider</button>
+    </div>
+    <div id="c-forecast-box"></div>
     <p><b>Rainfall scenario: <span id="c-rain-val">90</span> mm/day</b></p>
     <input id="c-rain" type="range" min="40" max="200" step="10" value="90" style="width:100%" aria-label="Rainfall intensity">
     <p><b>Simulate channel blockage at:</b></p>
@@ -276,10 +304,11 @@ export async function renderCascade(el, map) {
   };
 
   const run = () => {
-    const rain = +el.querySelector('#c-rain').value;
+    const sliderRain = +el.querySelector('#c-rain').value;
+    const rain = forecastRainMm != null ? forecastRainMm : sliderRain;
     const depth = +el.querySelector('#c-depth').value;
     const blockId = +el.querySelector('#c-block').value || null;
-    el.querySelector('#c-rain-val').textContent = rain;
+    el.querySelector('#c-rain-val').textContent = forecastRainMm != null ? `${fmt(rain, 1)} (forecast)` : rain;
     el.querySelector('#c-depth-val').textContent = depth.toFixed(1);
 
     const blIn = (lostHa * 10000 * depth * 1000) / 1e9;
@@ -396,9 +425,55 @@ export async function renderCascade(el, map) {
     el.querySelectorAll('tr.click[data-nid]').forEach(tr => {
       tr.onclick = () => zoomToReach(+tr.dataset.nid);
     });
+
+    if (forecastMeta) {
+      const fBox = el.querySelector('#c-forecast-box');
+      if (forecastMeta.error) {
+        fBox.innerHTML = `<div class="notice">Forecast unavailable (${esc(forecastMeta.error)}). Using manual rainfall slider (${sliderRain} mm/day).</div>`;
+      } else {
+        const topWards = affectedWards.length ? affectedWards.slice(0, 4).join(', ') : (casc.nodes.find(n => n.wards?.length)?.wards.slice(0, 3).join(', ') || 'valley corridor');
+        const topCulvertReaches = [...casc.nodes].filter(n => n.bottlenecks > 0).sort((a, b) => (sim.scores.get(b.id) - sim.scores.get(a.id))).slice(0, 3).map(n => `Reach ${n.id}`).join(', ');
+        const times = forecastMeta.daily.time || [];
+        const sums = forecastMeta.daily.precipitation_sum || [];
+        fBox.innerHTML = `<div class="notice">
+          <b>Forecast ${fmt(forecastRainMm, 1)} mm:</b> priority wards (${esc(topWards)}); clear culverts along <b>${esc(topCulvertReaches || 'audited drains')}</b> today.
+          <div class="muted" style="margin-top:4px">Tomorrow (${esc(times[1] || '')}) · Next 7 days: ${sums.map((v, idx) => `${esc((times[idx] || '').slice(5))}: ${fmt(v, 1)} mm`).join(' · ')}</div>
+          <div class="muted">Source: <span class="badge Estimated">Open-Meteo</span> <code>api.open-meteo.com/v1/forecast</code> (12.95°N, 77.50°E) · Fetched ${esc(new Date(forecastMeta.fetchedAt).toLocaleString('en-IN'))}${forecastMeta.fromCache ? ' (cached)' : ''}</div>
+        </div>`;
+      }
+    }
   };
 
-  el.querySelector('#c-rain').oninput = run;
+  el.querySelector('#c-forecast-btn').onclick = async () => {
+    const btn = el.querySelector('#c-forecast-btn');
+    btn.disabled = true;
+    btn.textContent = 'Fetching Open-Meteo…';
+    try {
+      const res = await fetchForecast();
+      forecastMeta = res;
+      forecastRainMm = Number(res.daily.precipitation_sum[1] ?? 0);
+      el.querySelector('#c-manual-btn').hidden = false;
+    } catch (err) {
+      forecastRainMm = null;
+      forecastMeta = { error: err?.message || 'offline' };
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Use tomorrow's forecast";
+      run();
+    }
+  };
+  el.querySelector('#c-manual-btn').onclick = () => {
+    forecastRainMm = null;
+    forecastMeta = null;
+    el.querySelector('#c-forecast-box').innerHTML = '';
+    el.querySelector('#c-manual-btn').hidden = true;
+    run();
+  };
+  el.querySelector('#c-rain').oninput = () => {
+    forecastRainMm = null;
+    el.querySelector('#c-manual-btn').hidden = true;
+    run();
+  };
   el.querySelector('#c-depth').oninput = run;
   el.querySelector('#c-block').onchange = run;
   run();
