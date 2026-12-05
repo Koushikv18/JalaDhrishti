@@ -1,4 +1,4 @@
-import { loadJSON, esc, buildTopology, upstreamLevels, downstreamIds, lineFC, weightedStats, upstreamWatersheds } from './data.js';
+import { loadJSON, esc, fmt, buildTopology, upstreamLevels, downstreamIds, lineFC, weightedStats, upstreamWatersheds, nearestFeature } from './data.js';
 import { LAYERS, THEMES, addLayer, layerIds, setOpacity } from './layers.js';
 import { renderLegend } from './legend.js';
 import { renderStory, stopStory } from './story.js';
@@ -25,11 +25,23 @@ const I18N = {
   en: {
     journey: 'Valley Story', cascade: 'Cascade Simulator', explorer: 'Explorer', review: 'Rain & Grievances', sources: 'Sources',
     themes: ['Basin & terrain', 'Drains & typology', 'Lakes & wetlands', 'Flood & vulnerability', 'Context (optional)'],
+    lenses: [
+      { id: 'flood', label: 'Where does it flood?', layers: ['basin', 'flood_prone', 'vulnerable', 'primary_drains', 'rivers'], desc: 'Shows 40 BBMP flood-prone hotspots and 89 vulnerable spots along Vrishabhavati’s primary Raja Kaluves.' },
+      { id: 'lakes', label: 'Which lakes are lost?', layers: ['basin', 'lakes_existing', 'lakes_lost', 'wetlands'], desc: 'Compares 69 existing lakes against 54 lost/encroached lake beds (~224 ha strictly inside the valley).' },
+      { id: 'blocked', label: 'Where are drains blocked?', layers: ['basin', 'bottlenecks', 'typology', 'primary_drains'], desc: 'Highlights 285 field-audited drain bottlenecks (stagnation, solid waste, flood history) and 452 edge typology segments.' },
+      { id: 'drainsto', label: 'What does my area drain into?', layers: ['basin', 'watersheds', 'rivers', 'primary_drains', 'subbasins'], desc: 'Click any river reach to trace upstream/downstream, any sub-basin, or anywhere on the map for your nearest drain and sub-basin.' },
+    ],
     langBtn: 'ಕನ್ನಡ',
   },
   kn: {
     journey: 'ಕಣಿವೆ ಕಥೆ', cascade: 'ಪ್ರವಾಹ ಸಿಮ್ಯುಲೇಟರ್', explorer: 'ನಕ್ಷೆ ಅನ್ವೇಷಕ', review: 'ಮಳೆ ಮತ್ತು ದೂರುಗಳು', sources: 'ಮೂಲಗಳು',
     themes: ['ಕಣಿವೆ ಮತ್ತು ಭೂಪ್ರದೇಶ', 'ಕಾಲುವೆಗಳು', 'ಕೆರೆಗಳು ಮತ್ತು ತೇವಭೂಮಿ', 'ಪ್ರವಾಹ ತಾಣಗಳು', 'ಇತರ ಪದರಗಳು'],
+    lenses: [
+      { id: 'flood', label: 'ಪ್ರವಾಹ ಎಲ್ಲಿ ಸಂಭವಿಸುತ್ತದೆ?', layers: ['basin', 'flood_prone', 'vulnerable', 'primary_drains', 'rivers'], desc: 'ವೃಷಭಾವತಿ ಕಾಲುವೆಗಳ ಉದ್ದಕ್ಕೂ ಇರುವ 40 ಪ್ರವಾಹ ಪೀಡಿತ ತಾಣಗಳು ಮತ್ತು 89 ದುರ್ಬಲ ಸ್ಥಳಗಳನ್ನು ತೋರಿಸುತ್ತದೆ.' },
+      { id: 'lakes', label: 'ಯಾವ ಕೆರೆಗಳು ಕಳೆದುಹೋಗಿವೆ?', layers: ['basin', 'lakes_existing', 'lakes_lost', 'wetlands'], desc: '69 ಇರುವ ಕೆರೆಗಳು ಮತ್ತು 54 ಕಳೆದುಹೋದ / ಒತ್ತುವರಿ ಕೆರೆಗಳನ್ನು (~224 ಹೆಕ್ಟೇರ್ ಕಣಿವೆಯೊಳಗೆ) ಹೋಲಿಸುತ್ತದೆ.' },
+      { id: 'blocked', label: 'ಕಾಲುವೆಗಳು ಎಲ್ಲಿ ತಡೆದಿವೆ?', layers: ['basin', 'bottlenecks', 'typology', 'primary_drains'], desc: '285 ತಪಾಸಣಾ ತಡೆಗಳು ಮತ್ತು 452 ಕಾಲುವೆ ಅಂಚಿನ ವರ್ಗೀಕರಣ ಭಾಗಗಳನ್ನು ತೋರಿಸುತ್ತದೆ.' },
+      { id: 'drainsto', label: 'ನನ್ನ ಪ್ರದೇಶ ಎಲ್ಲಿಗೆ ಹರಿಯುತ್ತದೆ?', layers: ['basin', 'watersheds', 'rivers', 'primary_drains', 'subbasins'], desc: 'ಹರಿವಿನ ದಿಕ್ಕು ನೋಡಲು ನದಿ ಅಥವಾ ನಕ್ಷೆಯ ಯಾವುದೇ ಸ್ಥಳದ ಮೇಲೆ ಕ್ಲಿಕ್ ಮಾಡಿ.' },
+    ],
     langBtn: 'EN',
   },
 };
@@ -97,8 +109,24 @@ function setView(v, keepDemo = false) {
     api.setScene(['basin', 'primary_drains', 'lakes_existing', 'lakes_lost', 'flood_prone', 'bottlenecks'], { pitch: 0, bearing: 0 });
     renderCascade(panel, map);
   } else if (v === 'explorer') {
+    const lenses = I18N[state.lang].lenses;
     api.setScene(LAYERS.filter(L => L.on).map(L => L.id), { pitch: 0, bearing: 0 });
-    panel.innerHTML = `<h2>Explorer</h2><p>Toggle layers with <b>Layers</b>, then click any drain, lake, ward, bottleneck, or flood spot. Click a <b>river reach</b> to trace upstream (amber) and downstream (red), or a <b>sub-basin</b> for land-cover and population stats.</p><div id="detail"></div>`;
+    panel.innerHTML = `<h2>${esc(I18N[state.lang].explorer)}</h2>
+      <div class="row" style="flex-wrap:wrap;gap:6px" id="lens-bar">
+        ${lenses.map(l => `<button type="button" class="btn ghost lens-btn" data-lens="${l.id}" style="padding:5px 9px;font-size:12px">${esc(l.label)}</button>`).join('')}
+      </div>
+      <p id="lens-desc" class="muted">Choose a preset lens or click anywhere on the map to inspect the nearest drain, lake, ward, flood spot, and sub-basin. Click a <b>river reach</b> to trace upstream (amber) and downstream (red).</p>
+      <div id="detail"></div>
+      <div id="nearest-box"></div>`;
+    panel.querySelectorAll('.lens-btn').forEach(btn => {
+      btn.onclick = () => {
+        const l = lenses.find(x => x.id === btn.dataset.lens);
+        if (!l) return;
+        panel.querySelectorAll('.lens-btn').forEach(b => b.classList.toggle('active', b === btn));
+        api.setScene(l.layers, { pitch: 0, bearing: 0 });
+        panel.querySelector('#lens-desc').textContent = l.desc;
+      };
+    });
   } else if (v === 'review') { api.setScene(['basin', 'wards', 'flood_prone', 'primary_drains'], { pitch: 0, bearing: 0 }); renderReview(panel); }
   else renderSources();
 }
@@ -112,6 +140,7 @@ function applyLang() {
   buildLayerPanel();
   updateLegend();
   if (state.view === 'journey') renderStory(panel, api);
+  if (state.view === 'explorer') setView('explorer', true);
 }
 document.getElementById('lang-btn').onclick = () => {
   state.lang = state.lang === 'en' ? 'kn' : 'en';
@@ -169,15 +198,16 @@ async function renderSources() {
 // ---- layer panel -------------------------------------------------------------------------
 function buildLayerPanel() {
   const box = document.getElementById('layer-panel');
-  box.innerHTML = `<label class="lrow"><input type="radio" name="base" value="map" checked> Map</label>
-    <label class="lrow"><input type="radio" name="base" value="sat"> Satellite</label>` +
-    THEMES.map((t, ti) => `<div class="theme">${esc(I18N[state.lang].themes[ti] || t)}</div>` + LAYERS.filter(L => L.theme === t).map(L => {
+  const layerListHtml = THEMES.map((t, ti) => `<div class="theme">${esc(I18N[state.lang].themes[ti] || t)}</div>` + LAYERS.filter(L => L.theme === t).map(L => {
       const ok = loaded.has(L.id);
       const badgeText = L.provLabel || L.prov;
       return `<div class="lrow ${ok ? '' : 'off'}" data-id="${L.id}"><input type="checkbox" ${ok ? '' : 'disabled'} ${ok && map.getLayoutProperty(L.id, 'visibility') === 'visible' ? 'checked' : ''}>
         <span>${esc(L.name)}</span><span class="badge ${L.prov}">${esc(badgeText)}</span>
         ${ok ? `<input type="range" min="0" max="1" step="0.05" value="${L.opacity ?? 1}" aria-label="Opacity">` : '<small>not built</small>'}</div>`;
     }).join('')).join('');
+  box.innerHTML = `<label class="lrow"><input type="radio" name="base" value="map" checked> Map</label>
+    <label class="lrow"><input type="radio" name="base" value="sat"> Satellite</label>
+    <details style="margin-top:6px"><summary>Advanced layers</summary><div>${layerListHtml}</div></details>`;
   box.onchange = e => {
     if (e.target.name === 'base') { map.setLayoutProperty('esri', 'visibility', e.target.value === 'sat' ? 'visible' : 'none'); return; }
     const row = e.target.closest('.lrow'); const L = LAYERS.find(x => x.id === row?.dataset.id);
@@ -253,13 +283,38 @@ async function selectWatershed(feature, withUp) {
 }
 
 const KIND_RANK = { circle: 0, line: 1, fill: 2 };
+function renderNearest(lngLat) {
+  const nb = panel.querySelector('#nearest-box');
+  if (!nb) return;
+  const pt = [lngLat.lng, lngLat.lat];
+  const nd = nearestFeature(pt, loaded.get('primary_drains')) || nearestFeature(pt, loaded.get('secondary_drains'));
+  const nl = nearestFeature(pt, loaded.get('lakes_existing'), true) || nearestFeature(pt, loaded.get('lakes_lost'), true);
+  const nw = nearestFeature(pt, loaded.get('wards'), true);
+  const nf = nearestFeature(pt, loaded.get('flood_prone'));
+  const ns = nearestFeature(pt, loaded.get('subbasins'), true);
+  const dStr = r => (!r ? '–' : r.inside ? 'inside' : `${fmt(r.distKm * 1000, 0)} m`);
+  nb.innerHTML = `<div class="stopcard" style="min-height:0;margin-top:10px">
+    <h3>Nearest to clicked point <small class="muted">${pt[1].toFixed(4)}°N, ${pt[0].toFixed(4)}°E</small></h3>
+    <table><tbody>
+      <tr><th>Sub-basin</th><td>${esc(ns?.f?.properties?.name ?? '–')} (${dStr(ns)})</td></tr>
+      <tr><th>Ward</th><td>${esc(nw?.f?.properties?.name ?? '–')} (${dStr(nw)}${nw?.f?.properties?.water_complaints != null ? `, ${nw.f.properties.water_complaints} water/drain complaints` : ''})</td></tr>
+      <tr><th>Nearest drain</th><td>${esc(nd?.f?.properties?.name ?? '–')} (${dStr(nd)})</td></tr>
+      <tr><th>Nearest lake</th><td>${esc(nl?.f?.properties?.name ?? '–')} (${dStr(nl)})</td></tr>
+      <tr><th>Nearest flood spot</th><td>${esc(nf?.f?.properties?.name ?? '–')} (${dStr(nf)})</td></tr>
+    </tbody></table></div>`;
+}
+
 function wireInteractions() {
   const ids = LAYERS.filter(L => loaded.has(L.id) && L.kind !== 'raster').map(L => L.id);
   map.on('click', e => {
     if (state.view === 'journey') return;
+    if (state.view === 'explorer') renderNearest(e.lngLat);
     const { x, y } = e.point, visible = ids.filter(id => map.getLayoutProperty(id, 'visibility') === 'visible');
     const hits = map.queryRenderedFeatures([[x - 6, y - 6], [x + 6, y + 6]], { layers: visible });
-    if (!hits.length) return;
+    if (!hits.length) {
+      if (state.view === 'explorer') { clearTrace(); panel.querySelector('#detail').innerHTML = ''; }
+      return;
+    }
     hits.sort((a, b) => KIND_RANK[LAYERS.find(l => l.id === a.layer.id).kind] - KIND_RANK[LAYERS.find(l => l.id === b.layer.id).kind]);
     const hit = hits[0], L = LAYERS.find(x => x.id === hit.layer.id);
     const box = panel.querySelector('#detail') ?? panel;

@@ -81,3 +81,51 @@ export function upstreamWatersheds(wsFC, id) {
   for (let i = 0; i < out.length; i++) for (const k of kids.get(out[i]) ?? []) if (!seen.has(k)) { seen.add(k); out.push(k); }
   return out;
 }
+
+// ---- spatial nearest-feature helpers for Explorer click-anywhere --------------------------------
+function havKm(a, b) {
+  const r = 6371, rad = Math.PI / 180;
+  const dLat = (b[1] - a[1]) * rad, dLon = (b[0] - a[0]) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * rad) * Math.cos(b[1] * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * r * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function ptInRing(pt, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if (((yi > pt[1]) !== (yj > pt[1])) && (pt[0] < (xj - xi) * (pt[1] - yi) / ((yj - yi) || 1e-12) + xi)) inside = !inside;
+  }
+  return inside;
+}
+
+function ptInGeom(pt, geom) {
+  if (!geom) return false;
+  if (geom.type === 'Polygon') return ptInRing(pt, geom.coordinates[0]);
+  if (geom.type === 'MultiPolygon') return geom.coordinates.some(poly => ptInRing(pt, poly[0]));
+  return false;
+}
+
+function minDistKm(pt, geom) {
+  let best = Infinity;
+  const walk = c => {
+    if (typeof c[0] === 'number') {
+      const d = havKm(pt, c);
+      if (d < best) best = d;
+    } else {
+      for (const x of c) walk(x);
+    }
+  };
+  if (geom?.coordinates) walk(geom.coordinates);
+  return best;
+}
+
+export function nearestFeature(pt, fc, checkContain = false) {
+  let best = null, bestD = Infinity;
+  for (const f of fc?.features ?? []) {
+    if (checkContain && ptInGeom(pt, f.geometry)) return { f, distKm: 0, inside: true };
+    const d = minDistKm(pt, f.geometry);
+    if (d < bestD) { bestD = d; best = f; }
+  }
+  return best ? { f: best, distKm: bestD, inside: false } : null;
+}
