@@ -16,11 +16,11 @@ The dashboard brings together valley boundaries, stormwater drains (Raja Kaluves
 
 | View | Purpose |
 | --- | --- |
-| **Valley Story** | 6-chapter guided walkthrough covering 1901–2025 rainfall, terrain & valley divides, lakes & lost-lake storage with SDG 6/11/13 sustainability co-benefits, an animated river journey to the Bay of Bengal, flood hotspots & bottlenecks, and urban pressure. |
-| **Cascade Simulator** | SCS Curve Number runoff & routed-volume simulator (`40–200 mm/day` or live Open-Meteo 7-day forecast), channel blockage testing, lake-depth slider (`0.5–2.0 m`), and **"What should we fix first?"** Top 10 intervention ranking (restore lost lake, clear bottleneck, de-silt reach). |
-| **Explorer** | Toggleable 17-layer map (with optional context layers off by default) featuring search, feature inspection, ward PNG report card export, upstream/downstream HydroRIVERS reach tracing, and sub-basin land-cover/DEM/population summaries. |
-| **Rain & Grievances** | 125-year rainfall statistics (1991–2020 LPA = 1,077.1 mm, El Niño / La Niña comparison) and Jan–Jun 2025 BBMP water/drain/lake grievance analysis across matched Vrishabhavati wards with one-click shareable ward PNG cards. |
-| **Sources** | Data provenance badges (`Observed`, `Derived`, `Estimated`, `Modelled`, `Reference`, `Reference / visual only`), Copernicus 30 m DEM transparency, honest ward grievance Spearman validation, and hydraulic calibration gaps. |
+| **Valley Story** | 6-chapter guided walkthrough: 1901–2025 rainfall inspector, terrain & valley divides (NNE–SSW ridge, North arrow, symbol labels), lakes & lost-lake storage with SDG 6/11/13 sustainability co-benefits, Chaikin-smoothed river journey with animated flow & sea waypoints, flood hotspots & bottlenecks, and 24-ward grievance choropleth. |
+| **Cascade Simulator** | Plain-language SCS Curve Number runoff & routed-volume simulator (`40–200 mm/day` or live Open-Meteo 7-day forecast), baseline vs scenario comparison, hop-by-hop blockage highlights, lake-depth slider (`0.5–2.0 m`), and **"What should we fix first?"** Top 10 intervention ranking. |
+| **Explorer** | Preset investigative lenses (*Where does it flood?*, *Which lakes are lost?*, *Where are drains blocked?*, *What does my area drain into?*), click-anywhere nearest drain/lake/ward/flood/sub-basin report, reusable visible-layer legend, raw layers under *Advanced layers*, and upstream/downstream HydroRIVERS reach tracing. |
+| **Rain & Grievances** | Analytical comparison view: El Niño / La Niña / Neutral rainfall comparison (`1901–2025`), dual-axis monthly rain normal vs Jan–Jun 2025 water/drain complaints, and per-area ranked Vrishabhavati ward table with shareable PNG report cards. |
+| **Sources** | Formatted source cards with verified links (`rel="noopener noreferrer"`), project-team file attribution, provenance badges, Copernicus 30 m DEM transparency, and honest ward grievance Spearman validation. |
 
 Also includes top-bar **▶ Demo** (60 s auto-play tour) and **ಕನ್ನಡ / EN** language toggle for navigation, legends, and chapter titles.
 

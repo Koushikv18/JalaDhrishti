@@ -170,11 +170,45 @@ document.getElementById('demo-btn').onclick = () => {
   nextStep();
 };
 
+const SOURCE_CARDS = [
+  { title: 'HydroSHEDS (HydroBASINS & HydroRIVERS)', pub: 'WWF / HydroSHEDS', lic: 'CC BY 4.0', year: '2013–2019', prov: 'Derived',
+    use: 'Vrishabhavati valley L12 sub-basins, connected river reaches, and Arkavathi–Cauvery route to the sea.', url: 'https://www.hydrosheds.org' },
+  { title: 'Copernicus GLO-30 (30 m) DEM', pub: 'ESA / European Union', lic: 'Copernicus Free & Open', year: '2021–2024', prov: 'Derived',
+    use: '30 m river elevation profile, reach channel slopes, and sub-basin elevation/slope statistics.', url: 'https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM' },
+  { title: 'ESA WorldCover 10 m', pub: 'European Space Agency', lic: 'CC BY 4.0', year: '2021', prov: 'Derived',
+    use: '10 m land-cover classes (tif1.tif) and area-weighted SCS Curve Numbers (HSG C, AMC II assumptions).', url: 'https://esa-worldcover.org' },
+  { title: 'WorldPop 2020 Population', pub: 'WorldPop / Univ. of Southampton', lic: 'CC BY 4.0', year: '2020', prov: 'Modelled',
+    use: 'Sub-basin population counts and per-10k-population ward normalisation in validation.', url: 'https://www.worldpop.org' },
+  { title: 'Open-Meteo Weather Forecast API', pub: 'Open-Meteo', lic: 'CC BY 4.0', year: 'Live', prov: 'Estimated',
+    use: 'Live 7-day precipitation forecast at 12.95°N, 77.50°E driving the forecast simulator mode.', url: 'https://open-meteo.com' },
+  { title: 'India Meteorological Department (IMD) Rainfall', pub: 'IMD / MoES (via rainfall.csv)', lic: 'GoI Open Data', year: '1901–2025', prov: 'Observed',
+    use: '125-year Bengaluru monthly/annual rainfall series and 1991–2020 Long Period Average (1,077.1 mm).', url: 'https://mausam.imd.gov.in' },
+  { title: 'Mod Foundation · Stormwater & the City', pub: 'Mod Foundation / Oorvani / BSF', lic: 'Open civic GIS', year: '2024–2025', prov: 'Reference',
+    use: 'Primary & secondary drains, drain typology, GBA wards, existing & lost lakes, and field-audit portal.', url: 'https://mod-foundation.github.io/' },
+  { title: 'OpenFreeMap', pub: 'OpenFreeMap / OSM contributors', lic: 'ODbL', year: '2024–2025', prov: 'Reference',
+    use: 'Vector Liberty basemap tiles and Noto Sans glyphs for map labels.', url: 'https://openfreemap.org' },
+  { title: 'MapLibre GL JS', pub: 'MapLibre', lic: 'BSD-3-Clause', year: 'v4.7.1', prov: 'Reference',
+    use: 'Interactive WebGL map rendering and animated flow overlays.', url: 'https://maplibre.org' },
+  { title: 'Chart.js', pub: 'Chart.js contributors', lic: 'MIT', year: 'v4.4.1', prov: 'Reference',
+    use: 'Rainfall, elevation profile, ENSO comparison, and monthly grievance charts.', url: 'https://www.chartjs.org' },
+  { title: 'Field-Audit Forms & Local KML/CSV Layers', pub: 'Provided by the project team', lic: 'Project dataset', year: '2024–2025', prov: 'Observed',
+    use: 'Files in Vrishabhavati-main/: form-1.csv, form-2.csv, form-3.csv (bottlenecks & flood history), grievnace.csv (BBMP complaints), flood prone.kml, culnerable.kml, lakes.kml, urban and rural lakes.kmz, wetlands.kml, slopes.kml, mod-foundation_DEM.tif (Reference / visual only hillshade), and mod-foundation_*.geojson.', url: null },
+];
+
 async function renderSources() {
   const v = await loadJSON('validation.json');
   const rows = v ? (Array.isArray(v) ? v : (v.checks || [])) : null;
   const gv = v?.grievance_validation;
   const fmtSp = r => (r && r.rho != null ? `ρ = ${r.rho} (N = ${r.n}, p = ${r.p_value})` : `insufficient data (N = ${r?.n ?? 0})`);
+  const cardsHtml = SOURCE_CARDS.map(c => `<div class="source-card">
+    <div class="src-top">
+      <b>${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.title)} ↗</a>` : esc(c.title)}</b>
+      <span class="badge ${c.prov}">${esc(c.prov)}</span>
+    </div>
+    <div class="muted">${esc(c.pub)} · Licence: ${esc(c.lic)} · ${esc(c.year)}</div>
+    <p style="margin:4px 0 0;font-size:13px">${esc(c.use)}</p>
+  </div>`).join('');
+
   panel.innerHTML = `<h2>Sources &amp; Methodology</h2>
     <p>Every layer carries a provenance badge so measured data is not mistaken for an estimate or visual reference.</p>
     <p>${['Observed', 'Derived', 'Estimated', 'Modelled', 'Reference'].map(b => `<span class="badge ${b}">${b}</span>`).join(' ')}</p>
@@ -188,9 +222,8 @@ async function renderSources() {
         </tbody></table>
         <p class="muted" style="margin-top:6px"><b>Limits:</b> ${esc(gv.limits)}</p>` : '<span class="muted">Run <code>build_vrishabhavati.py</code> to compute validation.</span>'}
     </div></details>
-    <details open><summary>Vrishabhavati valley &amp; BBMP field datasets</summary><div>Valley sub-basins, primary &amp; secondary drains, drain-edge typology, 285 field-audit bottleneck/flood-history points (<code>form-1/2/3.csv</code>), existing &amp; lost lakes, wetlands, flood-prone &amp; vulnerable hotspots, and slope zones from <code>Vrishabhavati-main/</code>.</div></details>
-    <details open><summary>Elevation, hydrology &amp; land cover</summary><div><b>Copernicus GLO-30 (30 m) DEM</b> (river profile, reach slopes, sub-basin min/max/mean elevation &amp; slope), HydroBASINS/HydroRIVERS (valley topology &amp; sea route), ESA WorldCover 10 m (SCS Curve Numbers &amp; land-cover shares), and WorldPop (2020 population).</div></details>
-    <details open><summary>Rainfall &amp; civic grievances</summary><div>1901–2025 Bengaluru monthly/annual rainfall series (<code>rainfall.csv</code>, city-wide series rather than sub-basin storm gauges) with 1991–2020 LPA; Jan–Jun 2025 BBMP grievances (<code>grievnace.csv</code>).</div></details>
+    <h3>Dataset &amp; Platform Credits</h3>
+    ${cardsHtml}
     <details open><summary>Data coverage &amp; known gaps</summary><div>${rows ? `<table><tbody>${rows.map(r => `<tr><td>${esc(r.check ?? '')}</td><td>${esc(r.result ?? '')}</td></tr>`).join('')}</tbody></table>` : '<span class="muted">validation.json not built yet.</span>'}</div></details>
     <details><summary>What is needed for hydraulic calibration</summary><div>Calibrating physical flood depths would require sub-hourly rain-gauge time series, river stage/discharge gauge records, surveyed drain cross-sections, and historical flood-extent observations.</div></details>`;
 }

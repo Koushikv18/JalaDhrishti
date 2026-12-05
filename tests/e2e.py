@@ -67,38 +67,54 @@ with sync_playwright() as p:
     has_clutter = pg.evaluate("Boolean(document.querySelector(\"#layer-panel .lrow[data-id='parks'], #layer-panel .lrow[data-id='ecosensitive'], #layer-panel .lrow[data-id='worldcover']\"))")
     check(not has_clutter, "Low-value clutter layers removed from Explorer")
 
-    # Chapter 1: Rainfall
+    # Chapter 1: Rainfall (no play animation button)
     check("1,077" in pg.inner_text("#panel"), "ch1: shows Vrishabhavati 1991-2020 LPA (1,077.1 mm)")
+    check(pg.locator("#play").count() == 0, "ch1: Play 1901-2025 rainfall animation button removed")
     pg.fill("#yr", "1950")
     pg.dispatch_event("#yr", "input")
     check("1950:" in pg.inner_text("#yr-label"), "ch1: slider updates year label to 1950")
 
-    # Chapter 3: Lost-lake storage + Sustainability SDG panel
+    # Chapter 2: Terrain & valley divides
+    pg.click(".steps button[data-k='1']")
+    pg.wait_for_selector("#ch-body .legend-box")
+    check(pg.locator("#north-arrow").is_visible(), "ch2: North arrow visible")
+    check(pg.evaluate("!!jala.map.getSource('valley-divides-src')"), "ch2: shared divide lines rendered")
+
+    # Chapter 3: Lost-lake storage + Sustainability SDG panel + legend
     pg.click(".steps button[data-k='2']")
     pg.wait_for_selector("#st-depth")
     check("Lost lakes could have held about" in pg.inner_text("#st-lost-headline"), "ch3: shows lost-lake storage KPI")
     check("135 L/person/day" in pg.inner_text("#st-sdg") and "SDG 6" in pg.inner_text("#st-sdg"), "ch3: shows sustainability people-days and SDG 6/11/13")
 
-    # Chapter 4: Vrishabhavati droplet journey
+    # Chapter 4: Vrishabhavati droplet journey + smoothed channel + 5 stops + sea waypoints
     pg.click(".steps button[data-k='3']")
     pg.wait_for_selector("#jplay")
-    check(pg.evaluate("!!jala.map.getSource('droplet') && !!jala.map.getSource('journey-path')"), "ch4: droplet and path sources exist")
-    check("Peenya" in pg.inner_text("#stopcard"), "ch4: starts at Vrishabhavati headwaters (Peenya/Yeshwanthpur)")
+    check(pg.evaluate("!!jala.map.getSource('droplet') && !!jala.map.getSource('journey-net') && !!jala.map.getSource('journey-path')"), "ch4: smoothed river net, droplet and path sources exist")
+    check("Peenya" in pg.inner_text("#stopcard") and "Why this stop:" in pg.inner_text("#stopcard"), "ch4: starts at headwaters with data-driven why-this-stop")
     pg.click("#jnext")
-    check("Nayandahalli" in pg.inner_text("#stopcard"), "ch4: next stop steps to Nayandahalli")
+    check("Rajajinagar" in pg.inner_text("#stopcard"), "ch4: stop 2 steps to Rajajinagar hotspot cluster")
     pg.click("#jsea")
-    check("Bay of Bengal" in pg.inner_text("#stopcard"), "ch4: route-to-the-sea card")
-    check(pg.evaluate("jala.map.getSource('sea-route')._data.features[0].geometry.coordinates.length > 1"), "ch4: sea route drawn")
+    check("Bay of Bengal" in pg.inner_text("#stopcard") and "Cauvery confluence" in pg.inner_text("#stopcard"), "ch4: route-to-the-sea card shows waypoints")
+    check(pg.evaluate("jala.map.getSource('sea-route')._data.features[0].geometry.coordinates.length > 1"), "ch4: continuous sea route drawn")
 
     # Chapter 5: Flood hotspots & typology
     pg.click(".steps button[data-k='4']")
     pg.wait_for_selector("#ch-body table")
-    check(pg.evaluate("!jala.map.getSource('droplet') && !jala.map.getSource('sea-route')"), "ch5: ch4 overlays cleaned up")
+    check(pg.evaluate("!jala.map.getSource('droplet') && !jala.map.getSource('sea-route') && !jala.map.getSource('journey-net')"), "ch5: ch4 overlays cleaned up")
     check("25" in pg.inner_text("#ch-body"), "ch5: shows 25 flood-prone spots inside valley")
 
-    # Explorer: river reach click + watershed click
+    # Chapter 6: Ward choropleth & 24-ward highlight
+    pg.click(".steps button[data-k='5']")
+    pg.wait_for_selector("#ch-body .legend-box")
+    check(pg.evaluate("!!jala.map.getSource('matched-wards-src')"), "ch6: 24 drain-matched wards highlighted")
+
+    # Explorer: preset lenses + click-anywhere nearest + river reach click
     pg.click("#nav button[data-view='explorer']")
-    pg.wait_for_selector("#detail", state="attached")
+    pg.wait_for_selector("#lens-bar", state="attached")
+    pg.click(".lens-btn[data-lens='lakes']")
+    check("69 existing lakes" in pg.inner_text("#lens-desc"), "explorer: preset lens updates layers and one-line explanation")
+    check(pg.locator("#map-legend").is_visible(), "legend: reusable map legend visible in Explorer")
+    pg.click(".lens-btn[data-lens='drainsto']")
     rv = json.loads((DATA_DIR / "rivers.geojson").read_text())["features"]
     next_ids = {f["properties"]["next"] for f in rv if f["properties"].get("next")}
     f = next(f for f in rv if f["properties"]["id"] in next_ids and f["properties"].get("next"))
@@ -112,23 +128,27 @@ with sync_playwright() as p:
     pg.mouse.click(box["x"] + xy[0], box["y"] + xy[1])
     pg.wait_for_selector("#detail .swatch", timeout=5000)
     pg.wait_for_function("jala.map.getSource('trace-up')._data.features.length > 0 && jala.map.getSource('trace-down')._data.features.length > 0", timeout=5000)
+    check("Nearest to clicked point" in pg.inner_text("#nearest-box"), "explorer: click-anywhere panel reports nearest drain/lake/ward/sub-basin")
     check(True, "explorer: river click draws upstream (amber) and downstream (red) traces")
 
     # Rain & Grievances view
     pg.click("#nav button[data-view='review']")
     pg.wait_for_selector("#c-gmonth", timeout=5000)
-    check("1,26,974" in pg.inner_text("#panel") or "126,974" in pg.inner_text("#panel"), "review: displays BBMP grievance totals")
+    check("El Niño" in pg.inner_text("#panel") and "1,26,974" in pg.inner_text("#panel") or "126,974" in pg.inner_text("#panel"), "review: displays ENSO and BBMP grievance cross-analysis")
     check("6,352" in pg.inner_text("#panel"), "review: displays water/drain/lake complaint count")
 
-    # Cascade Simulator: SCS-CN physics, Top 10 interventions, forecast fallback, non-saturating tiers + No audit data flag
+    # Cascade Simulator: How-to-read-this, Baseline vs Scenario, So what, Top 10, hop highlight, forecast
     pg.click("#nav button[data-view='cascade']")
     pg.wait_for_selector("#c-rain", timeout=5000)
     txt90 = pg.inner_text("#c-out")
+    check("How to read this:" in pg.inner_text("#panel") and "So what:" in txt90 and "Baseline (90 mm open) vs Scenario:" in txt90, "cascade: renders How-to-read-this, Baseline vs Scenario, and So-what summary")
     check("ML" in txt90 and "m³/s" in txt90, "cascade: reports SCS-CN runoff volumes (ML) and 24h m3/s equivalent")
     check("What should we fix first?" in txt90 and pg.locator("#c-out input[data-fix]").count() >= 5, "cascade: renders Top 10 interventions ranking with toggles")
     check("100/100" not in txt90, "cascade: no reach saturates to 100/100 at 90 mm/day")
     check("No audit data" in txt90 or "no BBMP drain/field-audit coverage" in txt90, "cascade: flags unaudited reaches explicitly")
     check(pg.locator("#c-out .tier.crit").count() >= 1 and pg.locator("#c-out .tier.high").count() >= 1, "cascade: Critical and High tiers have distinct classes")
+    pg.select_option("#c-block", str(rv[0]["properties"]["id"]))
+    check(pg.evaluate("jala.map.getSource('cascade-hops')._data.features.length >= 1"), "cascade: highlights blocked reach and downstream hops")
     pg.click("#c-out input[data-fix] >> nth=0")
     check("Active fixes (1):" in pg.inner_text("#c-out"), "cascade: toggling intervention shows baseline vs after comparison")
     pg.click("#c-forecast-btn")
@@ -141,10 +161,12 @@ with sync_playwright() as p:
 
     # Sources view
     pg.click("#nav button[data-view='sources']")
-    pg.wait_for_selector("#panel details", timeout=5000)
+    pg.wait_for_selector("#panel .source-card", timeout=5000)
     src_txt = pg.inner_text("#panel")
     check("Copernicus GLO-30" in src_txt and "Reference / visual only" in src_txt, "sources: clarifies Copernicus DEM vs visual hillshade")
     check("Validation (grievances vs index)" in src_txt and "Spearman rank correlation" in src_txt, "sources: displays grievance Spearman validation honestly")
+    check(pg.locator("#panel .source-card a[rel='noopener noreferrer']").count() >= 9, "sources: formatted cards include verified external links")
+    check("Provided by the project team" in src_txt, "sources: field-audit forms and KMLs attributed to project team without invented links")
 
     # Step F extras: Kannada toggle + demo start/stop
     pg.click("#lang-btn")
