@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>JalaDrishti · Vrishabhavati valley explorer</title>
-<meta name="description" content="Interactive map and guided story of the Vrishabhavati valley sub-basin (Arkavathi / Cauvery basin, Bengaluru).">
+<title>JalaDrishti · Bengaluru Flood &amp; Drain Guide</title>
+<meta name="description" content="Plain-language flood-risk explorer for Bengaluru's Vrishabhavati valley: check your area, explore the story, and test rain scenarios.">
 <link rel="icon" href="img/favicon.png">
 <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -13,31 +13,38 @@
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
+<a class="skip-link" href="#panel">Skip to main guide</a>
 <header class="topbar">
   <img class="logo" src="img/logo.png" alt="JalaDrishti · Vrishabhavati">
-  <nav id="nav" aria-label="Views">
-    <button data-view="journey" class="active">Valley Story</button>
-    <button data-view="cascade">Cascade Simulator</button>
-    <button data-view="explorer">Explorer</button>
-    <button data-view="review">Rain &amp; Grievances</button>
-    <button data-view="sources">Sources</button>
+  <nav id="nav" aria-label="Main sections">
+    <button type="button" data-view="start" class="active">Start here</button>
+    <button type="button" data-view="journey">The Story</button>
+    <button type="button" data-view="cascade">What if it rains?</button>
+    <button type="button" data-view="explorer">Explore the map</button>
+    <button type="button" data-view="review">Rain &amp; Complaints</button>
+    <button type="button" data-view="sources">About the data</button>
   </nav>
-  <div style="margin-left:auto;display:flex;gap:6px">
-    <button id="demo-btn" class="btn ghost" style="padding:5px 10px;font-size:13px" title="Auto-play 60s tour">▶ Demo</button>
-    <button id="lang-btn" class="btn ghost" style="padding:5px 10px;font-size:13px" title="Toggle Kannada / English">ಕನ್ನಡ</button>
+  <div class="top-actions">
+    <button type="button" id="demo-btn" class="btn ghost top-btn" title="Watch a 1-minute guided tour">▶ Quick tour</button>
+    <button type="button" id="lang-btn" class="btn ghost top-btn" title="Switch language between English and Kannada" aria-label="Switch to Kannada">ಕನ್ನಡ</button>
   </div>
 </header>
 <main class="layout">
-  <section class="mapcard" aria-label="Map">
+  <section class="mapcard" aria-label="Interactive valley map">
     <div id="map"></div>
-    <button id="layers-btn" class="mapbtn" aria-expanded="false">Layers</button>
+    <button type="button" id="layers-btn" class="mapbtn" aria-expanded="false">Map options</button>
     <div id="layer-panel" class="floating" hidden></div>
-    <input id="search" class="mapsearch" type="search" placeholder="Search drains, lakes, wards, flood spots…" autocomplete="off" aria-label="Search the map">
-    <ul id="search-results" class="floating results" hidden></ul>
+    <input id="search" class="mapsearch" type="search" placeholder="Search area, ward, lake or drain…" autocomplete="off" aria-label="Search area, ward, lake or drain">
+    <ul id="search-results" class="floating results" hidden role="listbox" aria-label="Search results"></ul>
+    <div id="first-tip" class="floating map-tip" role="region" aria-label="How to use this map" hidden>
+      <div><b id="first-tip-title">How to use this map</b>
+      <p id="first-tip-body" class="muted" style="margin:2px 0 0">Tap any spot on the map to check local flood risk, or zoom in with + and −.</p></div>
+      <button type="button" id="first-tip-close" class="btn ghost tip-close" aria-label="Close tip">×</button>
+    </div>
     <div class="mapctl">
-      <div class="north-arrow" id="north-arrow" title="North up">N ↑</div>
-      <button id="whole" title="Whole Vrishabhavati valley">⌂</button>
-      <button id="shot" title="Save map as PNG">📷</button>
+      <div class="north-arrow" id="north-arrow" aria-label="North points up">N ↑</div>
+      <button type="button" id="whole" title="Show whole Vrishabhavati valley" aria-label="Show whole Vrishabhavati valley">⌂</button>
+      <button type="button" id="shot" title="Save map image" aria-label="Save map image">📷</button>
     </div>
     <div id="map-legend" class="floating map-legend" hidden></div>
     <div id="map-note" class="map-note" hidden></div>

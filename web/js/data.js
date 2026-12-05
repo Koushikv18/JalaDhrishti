@@ -82,8 +82,8 @@ export function upstreamWatersheds(wsFC, id) {
   return out;
 }
 
-// ---- spatial nearest-feature helpers for Explorer click-anywhere --------------------------------
-function havKm(a, b) {
+// ---- spatial nearest-feature helpers for Start here & Explore the map -------------------------
+export function havKm(a, b) {
   const r = 6371, rad = Math.PI / 180;
   const dLat = (b[1] - a[1]) * rad, dLon = (b[0] - a[0]) * rad;
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * rad) * Math.cos(b[1] * rad) * Math.sin(dLon / 2) ** 2;
@@ -99,14 +99,14 @@ function ptInRing(pt, ring) {
   return inside;
 }
 
-function ptInGeom(pt, geom) {
+export function ptInGeom(pt, geom) {
   if (!geom) return false;
   if (geom.type === 'Polygon') return ptInRing(pt, geom.coordinates[0]);
   if (geom.type === 'MultiPolygon') return geom.coordinates.some(poly => ptInRing(pt, poly[0]));
   return false;
 }
 
-function minDistKm(pt, geom) {
+export function minDistKm(pt, geom) {
   let best = Infinity;
   const walk = c => {
     if (typeof c[0] === 'number') {
@@ -118,6 +118,14 @@ function minDistKm(pt, geom) {
   };
   if (geom?.coordinates) walk(geom.coordinates);
   return best;
+}
+
+export function geomCentre(g) {
+  const pts = [];
+  const walk = c => (typeof c[0] === 'number' ? pts.push(c) : c.forEach(walk));
+  if (g?.coordinates) walk(g.coordinates);
+  if (!pts.length) return [77.5, 12.95];
+  return [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length];
 }
 
 export function nearestFeature(pt, fc, checkContain = false) {
