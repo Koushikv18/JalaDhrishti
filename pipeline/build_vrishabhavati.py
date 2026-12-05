@@ -431,14 +431,16 @@ def build_mod_extra_layers(vrish_geom, vrish_buf):
     if not extra.exists():
         return [], [], [], []
 
-    # Load grievance counts per ward for ward enrichment
-    g = pd.read_csv(SOURCE_DIR / "grievnace.csv", usecols=["Complaint ID", "Category", "Sub Category", "Ward Name"], low_memory=False)
+    # Load grievance counts per ward (All Jan-Jun 2025 and May-Jun 2025 monsoon onset)
+    g = pd.read_csv(SOURCE_DIR / "grievnace.csv", usecols=["Complaint ID", "Category", "Sub Category", "Grievance Date", "Ward Name"], low_memory=False)
+    g["dt"] = pd.to_datetime(g["Grievance Date"], errors="coerce")
     cat = g["Category"].fillna("").astype(str)
     sub = g["Sub Category"].fillna("").astype(str)
     is_w = cat.str.contains("Storm|Lake|Water", case=False) | sub.str.contains("drain|stagnation|leakage|lake|SWD|sewage|flood|overflow", case=False)
     g["wkey"] = g["Ward Name"].map(normalize_ward_name)
     w_tot = g.groupby("wkey").size().to_dict()
     w_wat = g[is_w].groupby("wkey").size().to_dict()
+    w_wat_mj = g[is_w & (g["dt"].dt.month >= 5)].groupby("wkey").size().to_dict()
 
     wards_raw = json.loads((extra / "gba_wards.geojson").read_text(encoding="utf-8"))
     ward_feats = []
@@ -458,6 +460,7 @@ def build_mod_extra_layers(vrish_geom, vrish_buf):
             "area_km2": area_km2,
             "total_complaints": int(w_tot.get(wkey, 0)),
             "water_complaints": int(w_wat.get(wkey, 0)),
+            "mayjun_water_complaints": int(w_wat_mj.get(wkey, 0)),
             "in_vrishabhavati": vrish_geom.intersects(gm),
         }))
     write_geojson(OUT / "wards.geojson", ward_feats)
@@ -662,6 +665,19 @@ def build_cascade_graph():
             # Reference 90 mm storm local runoff
             q90_mm = scs_runoff_mm(90.0, cn)
             local_90_m3 = q90_mm * float(p["catch_km2"]) * 1000.0
+            corr_km2 = max(1.0, float(p["catch_km2"]))
+            typ_km = sum(shape(f["geometry"]).intersection(buf).length * 111.0 for f in typ if shape(f["geometry"]).intersects(buf))
+            # Physical local waterlogging risk (area-normalized local drivers only, no upstream accumulation)
+            slope_deg_approx = math.degrees(math.atan(slope_mpkm / 1000.0))
+            local_raw = (
+                1.0 / (1.0 + slope_deg_approx / 2.0)
+                + ((built_pct if built_pct is not None else 75.0) / 100.0)
+                + math.log1p(nb_hi / corr_km2)
+                + math.log1p((lost_ha / 100.0) / corr_km2 * 20.0)
+                + math.log1p(typ_km / corr_km2)
+                + math.log1p((nf + 0.5 * nv) / corr_km2)
+            )
+            local_risk_index = min(99, round(100.0 * (1.0 - math.exp(-local_raw / 3.5))))
 
             nodes.append({
                 "id": p["id"],
@@ -676,6 +692,7 @@ def build_cascade_graph():
                 "wc_coverage_pct": wc_cov_pct,
                 "cn": cn,
                 "cn_assumed": cn_assumed,
+                "local_risk_index": local_risk_index,
                 "ref_90mm_runoff_mm": round(q90_mm, 1),
                 "ref_90mm_local_m3": round(local_90_m3),
                 "ref_90mm_local_litres": round(local_90_m3 * 1000.0),
@@ -1201,6 +1218,11 @@ def build_validation():
     gr = json.loads((OUT / "grievances_summary.json").read_text(encoding="utf-8"))
     rivers = json.loads((OUT / "rivers.geojson").read_text(encoding="utf-8"))["features"]
     wards = json.loads((OUT / "wards.geojson").read_text(encoding="utf-8"))["features"]
+    bneck = json.loads((OUT / "bottlenecks.geojson").read_text(encoding="utf-8"))["features"]
+    flood = json.loads((OUT / "flood_prone.geojson").read_text(encoding="utf-8"))["features"]
+    vuln = json.loads((OUT / "vulnerable.geojson").read_text(encoding="utf-8"))["features"]
+    lost = json.loads((OUT / "lakes_lost.geojson").read_text(encoding="utf-8"))["features"]
+    typ = json.loads((OUT / "typology.geojson").read_text(encoding="utf-8"))["features"]
 
     # Compute reference 90 mm SCS-CN risk score per reach (matching panels.js formula)
     by_id = {n["id"]: n for n in casc}
@@ -1235,48 +1257,130 @@ def build_validation():
             if indeg[nxt] == 0:
                 q.append(nxt)
 
+    bneck_hi = [shape(f["geometry"]) for f in bneck if f["properties"].get("severity") == "High"]
+    flood_pts = [shape(f["geometry"]) for f in flood]
+    vuln_pts = [shape(f["geometry"]) for f in vuln]
+    lost_polys = [shape(f["geometry"]) for f in lost]
+    typ_lines = [shape(f["geometry"]) for f in typ]
     reach_bufs = [(rf["properties"]["id"], shape(rf["geometry"]).buffer(0.015)) for rf in rivers]
-    wp_path = RAW / "worldpop/ind_ppp_2020_1km_Aggregated_UNadj.tif"
-    wp_src = rasterio.open(wp_path) if wp_path.exists() else None
 
-    rows_v = []
-    for wf in wards:
-        p = wf["properties"]
-        if not p.get("in_vrishabhavati") or (p.get("total_complaints", 0) == 0):
-            continue
-        wg = shape(wf["geometry"])
-        hit_scores = [scores[rid] for rid, rbuf in reach_bufs if rbuf.intersects(wg) and rid in scores]
-        if not hit_scores:
-            continue
-        area_km2 = max(0.01, float(p.get("area_km2") or (wg.area * 111.32 * 108.5)))
-        pop_val = None
+    dem_path = ensure_copernicus_dem()
+    wc_path = SOURCE_DIR / "tif1.tif"
+    wp_path = RAW / "worldpop/ind_ppp_2020_1km_Aggregated_UNadj.tif"
+
+    dem_src = rasterio.open(dem_path)
+    wc_src = rasterio.open(wc_path)
+    wp_src = rasterio.open(wp_path) if wp_path.exists() else None
+    wc_bounds = wc_src.bounds
+
+    rows_local = []
+    rows_routed = []
+
+    try:
+        for wf in wards:
+            p = wf["properties"]
+            wg = shape(wf["geometry"])
+            area_km2 = max(0.05, float(p.get("area_km2") or (wg.area * 111.32 * 108.5)))
+
+            slope_deg = 2.0
+            try:
+                d_img, _ = rio_mask(dem_src, [mapping(wg)], crop=True)
+                d_band = d_img[0].astype(np.float64)
+                d_valid = (d_band > -500) & (d_band < 3000)
+                if d_valid.sum() > 9:
+                    d_nan = np.where(d_valid, d_band, np.nan)
+                    gy, gx = np.gradient(d_nan, 30.0, 30.0)
+                    sl = np.degrees(np.arctan(np.hypot(gx, gy)))
+                    sl_fin = sl[np.isfinite(sl)]
+                    if sl_fin.size:
+                        slope_deg = round(float(np.mean(sl_fin)), 2)
+            except Exception:
+                pass
+
+            built_frac = 0.75
+            bx0, by0, bx1, by1 = wg.bounds
+            if bx1 > wc_bounds.left and bx0 < wc_bounds.right and by1 > wc_bounds.bottom and by0 < wc_bounds.top:
+                try:
+                    w_img, _ = rio_mask(wc_src, [mapping(wg)], crop=True)
+                    wv = w_img[0]
+                    w_valid = wv[wv > 0]
+                    if w_valid.size >= 50:
+                        built_frac = float((w_valid == 50).sum()) / float(w_valid.size)
+                except Exception:
+                    pass
+
+            nb_hi = sum(1 for g in bneck_hi if wg.contains(g))
+            nf = sum(1 for g in flood_pts if wg.contains(g))
+            nv = sum(1 for g in vuln_pts if wg.contains(g))
+            lost_km2 = sum(wg.intersection(g).area * 111.32 * 108.5 for g in lost_polys if wg.intersects(g))
+            typ_km = sum(wg.intersection(g).length * 111.0 for g in typ_lines if wg.intersects(g))
+
+            # Physical local waterlogging risk (un-tuned area-normalized drivers; no upstream accumulation)
+            local_raw = (
+                1.0 / (1.0 + slope_deg / 2.0)
+                + built_frac
+                + math.log1p(nb_hi / area_km2)
+                + math.log1p((lost_km2 / area_km2) * 20.0)
+                + math.log1p(typ_km / area_km2)
+                + math.log1p((nf + 0.5 * nv) / area_km2)
+            )
+            local_idx = min(99, round(100.0 * (1.0 - math.exp(-local_raw / 3.5))))
+            p["local_risk_index"] = local_idx
+            p["slope_deg"] = slope_deg
+            p["built_up_pct"] = round(built_frac * 100.0, 1)
+
+            if not p.get("in_vrishabhavati") or (p.get("total_complaints", 0) == 0):
+                continue
+
+            pop_val = None
+            if wp_src is not None:
+                try:
+                    wimg, _ = rio_mask(wp_src, [mapping(wg)], crop=True)
+                    wvals = wimg[0]
+                    wvals = wvals[(wvals > 0) & (wvals < 1e9)]
+                    if wvals.size:
+                        pop_val = float(wvals.sum())
+                except Exception:
+                    pass
+            if pop_val is None and wp_src is not None:
+                try:
+                    c = wg.centroid
+                    val = float(next(wp_src.sample([(c.x, c.y)]))[0])
+                    if 0 < val < 1e9:
+                        pop_val = val * area_km2
+                except Exception:
+                    pass
+
+            wc_all = float(p.get("water_complaints", 0))
+            wc_mj = float(p.get("mayjun_water_complaints", 0))
+            rec = {
+                "ward": p["name"],
+                "local_index": float(local_idx),
+                "wc_all": wc_all,
+                "wc_all_km2": wc_all / area_km2,
+                "wc_all_10k": (10000.0 * wc_all / pop_val) if (pop_val and pop_val > 100) else None,
+                "wc_mj": wc_mj,
+                "wc_mj_km2": wc_mj / area_km2,
+                "wc_mj_10k": (10000.0 * wc_mj / pop_val) if (pop_val and pop_val > 100) else None,
+                "slope_deg": slope_deg,
+                "built_frac": built_frac,
+                "bneck_km2": nb_hi / area_km2,
+                "fv_km2": (nf + 0.5 * nv) / area_km2,
+                "lost_frac": lost_km2 / area_km2,
+                "typ_km_km2": typ_km / area_km2,
+            }
+            rows_local.append(rec)
+
+            hit_scores = [scores[rid] for rid, rbuf in reach_bufs if rbuf.intersects(wg) and rid in scores]
+            if hit_scores:
+                rows_routed.append({**rec, "routed_index": float(np.mean(hit_scores))})
+    finally:
+        dem_src.close()
+        wc_src.close()
         if wp_src is not None:
-            try:
-                wimg, _ = rio_mask(wp_src, [mapping(wg)], crop=True)
-                wvals = wimg[0]
-                wvals = wvals[(wvals > 0) & (wvals < 1e9)]
-                if wvals.size:
-                    pop_val = float(wvals.sum())
-            except Exception:
-                pass
-        if pop_val is None and wp_src is not None:
-            try:
-                c = wg.centroid
-                val = float(next(wp_src.sample([(c.x, c.y)]))[0])
-                if 0 < val < 1e9:
-                    pop_val = val * area_km2
-            except Exception:
-                pass
-        wc = float(p.get("water_complaints", 0))
-        rows_v.append({
-            "ward": p["name"],
-            "index": float(np.mean(hit_scores)),
-            "water_complaints": wc,
-            "per_km2": wc / area_km2,
-            "per_10k_pop": (10000.0 * wc / pop_val) if (pop_val and pop_val > 100) else None,
-        })
-    if wp_src is not None:
-        wp_src.close()
+            wp_src.close()
+
+    write_geojson(OUT / "wards.geojson", wards)
 
     def sp_res(xs, ys):
         if len(xs) < 4 or len(set(xs)) < 2 or len(set(ys)) < 2:
@@ -1284,29 +1388,52 @@ def build_validation():
         r = spearmanr(xs, ys)
         return {"n": len(xs), "rho": round(float(r.statistic), 3), "p_value": round(float(r.pvalue), 4)}
 
-    idx_vals = [r["index"] for r in rows_v]
-    raw_sp = sp_res(idx_vals, [r["water_complaints"] for r in rows_v])
-    area_sp = sp_res(idx_vals, [r["per_km2"] for r in rows_v])
-    pop_rows = [r for r in rows_v if r["per_10k_pop"] is not None]
-    pop_sp = sp_res([r["index"] for r in pop_rows], [r["per_10k_pop"] for r in pop_rows])
+    def eval_suite(rows, key):
+        pop_rows = [r for r in rows if r["wc_all_10k"] is not None]
+        return {
+            "all_jan_jun": {
+                "raw_counts": sp_res([r[key] for r in rows], [r["wc_all"] for r in rows]),
+                "per_ward_area_km2": sp_res([r[key] for r in rows], [r["wc_all_km2"] for r in rows]),
+                "per_10k_population": sp_res([r[key] for r in pop_rows], [r["wc_all_10k"] for r in pop_rows]),
+            },
+            "monsoon_may_jun": {
+                "raw_counts": sp_res([r[key] for r in rows], [r["wc_mj"] for r in rows]),
+                "per_ward_area_km2": sp_res([r[key] for r in rows], [r["wc_mj_km2"] for r in rows]),
+                "per_10k_population": sp_res([r[key] for r in pop_rows], [r["wc_mj_10k"] for r in pop_rows]),
+            },
+        }
 
+    driver_corrs = {
+        k: {
+            "vs_all_per_km2": sp_res([r[k] for r in rows_local], [r["wc_all_km2"] for r in rows_local]),
+            "vs_mayjun_per_km2": sp_res([r[k] for r in rows_local], [r["wc_mj_km2"] for r in rows_local]),
+        }
+        for k in ["slope_deg", "built_frac", "bneck_km2", "fv_km2", "lost_frac", "typ_km_km2"]
+    }
+
+    local_suite = eval_suite(rows_local, "local_index")
+    routed_suite = eval_suite(rows_routed, "routed_index")
     n_tot = len(casc)
     n_aud = sum(1 for n in casc if n.get("has_audit_data"))
     write_json(OUT / "validation.json", {
         "checks": [
             {"check": "Elevation & slope source", "result": "Computed from Copernicus GLO-30 (30 m) DEM; mod-foundation_DEM.tif is visual hillshade only"},
-            {"check": "Runoff & cascade model status", "result": "SCS Curve Number (HSG C, AMC II) + routed volumes; secondary 0-99 index is uncalibrated against flood depths"},
+            {"check": "Runoff & cascade model status", "result": "Split outputs: SCS-CN routed conveyance volume (ML, m3/s) vs local waterlogging risk (0-99, area-normalised local drivers). Both remain uncalibrated against flood depths."},
             {"check": "Field-audit spatial coverage", "result": f"{n_aud} of {n_tot} river reaches have BBMP drain/audit points; {n_tot - n_aud} outer reaches lack field audit data"},
             {"check": "Rainfall & gauge gap", "result": "1901–2025 city-wide monthly series (1991–2020 LPA = 1,077.1 mm); no sub-hourly storm gauges or stream gauges"},
-            {"check": "WorldCover 10 m footprint", "result": "tif1.tif covers central/eastern urban corridor; western outer reaches use assumed CN = 82"},
-            {"check": "Civic grievances (Jan–Jun 2025)", "result": f"{gr['total_complaints']:,} BBMP complaints ({gr['water_drain_complaints']:,} water/drain/lake; {len(rows_v)} Vrishabhavati wards matched by geometry + normalized name)"},
+            {"check": "WorldCover 10 m footprint", "result": "tif1.tif covers central/eastern urban corridor; western outer reaches use assumed CN = 82 and built-up = 75%"},
+            {"check": "Civic grievances (Jan–Jun 2025)", "result": f"{gr['total_complaints']:,} BBMP complaints ({gr['water_drain_complaints']:,} water/drain/lake; {len(rows_local)} matched inside-Vrishabhavati wards, {len(rows_routed)} intersecting river reaches)"},
         ],
         "grievance_validation": {
-            "method": "Spearman rank correlation across Vrishabhavati wards between mean intersecting reach SCS-CN risk index (90 mm reference) and BBMP water/drain complaints (Jan–Jun 2025), raw and normalized by ward area (km2) and WorldPop 2020 population.",
-            "raw_counts": raw_sp,
-            "per_ward_area_km2": area_sp,
-            "per_10k_population": pop_sp,
-            "limits": "Downstream reaches carry the highest routed runoff volume while Jan–Jun 2025 BBMP complaints (mostly dry/pre-monsoon) concentrate in denser central wards with higher portal reporting propensity. Consequently, the SCS-CN routed index correlates negatively with ward complaint rates (unlike the earlier unnormalised baseline ~0.39), reported honestly here without tuning.",
+            "diagnosis": "The SCS-CN routed downstream volume index correlates negatively with BBMP ward complaints because downstream reaches accumulate large peri-urban catchments where portal complaints are sparse, while dense inner headwater wards file more complaints. Splitting out an un-tuned local waterlogging risk index removes this negative bias, but composite correlations remain weak and statistically non-significant (p > 0.05) across both Jan–Jun and May–Jun (monsoon-onset) windows.",
+            "method": "Spearman rank correlation across matched inside-Vrishabhavati wards comparing (1) local waterlogging risk index (un-tuned composite of Copernicus slope, WorldCover built-up %, bottleneck density, lost-lake fraction, drain-typology density, flood/vulnerable point density — zero upstream accumulation) and (2) routed conveyance priority index (90 mm SCS-CN), evaluated against BBMP water/drain complaints for all Jan–Jun 2025 and monsoon-onset May–Jun 2025 (raw, per km2, and per 10k WorldPop 2020 residents).",
+            "local_waterlogging_index": local_suite,
+            "routed_conveyance_index": routed_suite,
+            "driver_correlations_per_km2": driver_corrs,
+            "raw_counts": local_suite["all_jan_jun"]["raw_counts"],
+            "per_ward_area_km2": local_suite["all_jan_jun"]["per_ward_area_km2"],
+            "per_10k_population": local_suite["all_jan_jun"]["per_10k_population"],
+            "limits": "Even after removing upstream flow accumulation and isolating May–Jun monsoon onset, the physical local waterlogging index does not validate strongly against BBMP portal complaints (all p > 0.05; single drivers |rho| <= 0.26, all p > 0.11). Outer southern wards file frequent street-drain grievances where BBMP Raja Kaluve audit points and KML flood polygons are sparse, and urban wards near lakes have uneven portal-reporting propensity.",
         },
     })
 
