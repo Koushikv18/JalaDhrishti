@@ -20,7 +20,7 @@ const CHAPTERS = [
     text: 'A NNE–SSW ridge (~930–965 m ASL along 77.53°–77.59°E) divides eastern Bengaluru valleys (Hebbal & Koramangala–Challaghatta, draining east toward the Ponnaiyar) from Vrishabhavati (draining southwest toward the Arkavathi and Cauvery), with a northern spur separating Arkavathi.',
     needs: ['subbasins', 'rivers'] },
   { title: '3 · Lakes & storm drains', layers: ['primary_drains', 'secondary_drains', 'lakes_existing', 'lakes_lost', 'wetlands', 'basin'], camera: { pitch: 25, bearing: 0 },
-    text: 'Historically, cascading lakes and tanks slowed stormwater across the valley. Today, 80 primary drains (Raja Kaluves) and 176 secondary drains carry runoff past remaining lakes and 54 lost/encroached lake beds.',
+    text: 'Cascading lakes and wetlands historically detained stormwater across the valley. Today, 80 primary drains (Raja Kaluves) and 176 secondary drains route runoff past 47 existing lakes, 41 lost/encroached lake beds inside the valley (69 & 54 including the 1.3 km buffer), and mapped wetlands.',
     needs: ['primary_drains', 'lakes_existing'] },
   { title: '4 · Along the Vrishabhavati', layers: ['rivers', 'primary_drains', 'lakes_existing', 'flood_prone', 'basin'], camera: { pitch: 40, bearing: -15 },
     text: 'Follow water from the upper Vrishabhavati headwaters near Peenya and Yeshwanthpur, past the Mysore Road flood corridor and Kengeri, out toward Byramangala and the Arkavathi–Cauvery river system.',
@@ -153,10 +153,12 @@ async function dividesChapter(box, api) {
   <p class="muted">North arrow (<code>N ↑</code>) is shown at bottom-left. Shared boundaries mark the NNE–SSW watershed divide (~930–965 m ASL) verified against Copernicus 30 m DEM.</p>`;
 }
 
-async function drainsChapter(box) {
-  const [pd, sd, casc] = await Promise.all([
+async function drainsChapter(box, api) {
+  const [pd, sd, casc, ex, lost, wet] = await Promise.all([
     loadJSON('primary_drains.geojson'), loadJSON('secondary_drains.geojson'), loadJSON('cascade.json'),
+    loadJSON('lakes_existing.geojson'), loadJSON('lakes_lost.geojson'), loadJSON('wetlands.geojson'),
   ]);
+  const map = api.map;
   const pdKm = (pd?.features ?? []).reduce((a, f) => a + (f.properties.length_m || 0) / 1000, 0);
   const sdKm = (sd?.features ?? []).reduce((a, f) => a + (f.properties.length_m || 0) / 1000, 0);
   const ls = casc?.lake_storage;
@@ -167,6 +169,38 @@ async function drainsChapter(box) {
   const lostCnt = ls?.lost?.count_inside_basin ?? 0;
   const exCnt = ls?.existing?.count_inside_basin ?? 0;
 
+  // Guaranteed-inside centroid labels for existing & lost lakes
+  const labelFeats = [
+    ...(ex?.features ?? []).map(f => ({ type: 'Feature', properties: { name: f.properties.name, kind: 'Existing' }, geometry: { type: 'Point', coordinates: [f.properties.label_lon, f.properties.label_lat] } })),
+    ...(lost?.features ?? []).map(f => ({ type: 'Feature', properties: { name: f.properties.name, kind: 'Lost' }, geometry: { type: 'Point', coordinates: [f.properties.label_lon, f.properties.label_lat] } })),
+  ].filter(f => f.geometry.coordinates[0] != null && f.properties.name && !String(f.properties.name).toLowerCase().includes('unknown'));
+
+  if (labelFeats.length && map.getStyle()?.glyphs) {
+    addTemp(map, 'lake-labels-src', { type: 'FeatureCollection', features: labelFeats }, [
+      { id: 'lake-labels', type: 'symbol', minzoom: 11.2,
+        layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 10.5, 'text-max-width': 10 },
+        paint: { 'text-color': ['case', ['==', ['get', 'kind'], 'Lost'], '#6e2c00', '#0b3c5d'], 'text-halo-color': '#fffaf0', 'text-halo-width': 1.4 } },
+    ]);
+  }
+
+  // Click / hover popup for lakes & wetlands in Chapter 3
+  const popup = new maplibregl.Popup({ closeButton: true, closeOnClick: true });
+  const lakeLayers = ['lakes_existing', 'lakes_lost', 'wetlands'].filter(id => map.getLayer(id));
+  const onMove = e => {
+    const hits = map.queryRenderedFeatures(e.point, { layers: lakeLayers });
+    map.getCanvas().style.cursor = hits.length ? 'pointer' : '';
+  };
+  const onClick = e => {
+    const hits = map.queryRenderedFeatures(e.point, { layers: lakeLayers });
+    if (!hits.length) return;
+    const h = hits[0], p = h.properties;
+    const kind = h.layer.id === 'lakes_lost' ? 'Lost / encroached lake' : h.layer.id === 'lakes_existing' ? 'Existing lake' : 'Wetland';
+    popup.setLngLat(e.lngLat).setHTML(`<b>${esc(p.name || kind)}</b><br><small>${esc(kind)}${p.area_ha ? ` · ${fmt(p.area_ha, 1)} ha` : ''}${p.year ? ` · ${esc(p.year)}` : ''}${p.status ? ` · ${esc(p.status)}` : ''}</small>`).addTo(map);
+  };
+  map.on('mousemove', onMove);
+  map.on('click', onClick);
+  cleanups.push(() => { map.off('mousemove', onMove); map.off('click', onClick); popup.remove(); map.getCanvas().style.cursor = ''; });
+
   box.innerHTML = `<div class="notice">
       <b id="st-lost-headline">Lost lakes could have held about – billion litres.</b>
       <div class="muted" id="st-lost-sub"></div>
@@ -174,14 +208,24 @@ async function drainsChapter(box) {
         <input id="st-depth" type="range" min="0.5" max="2.0" step="0.1" value="1.0" aria-label="Assumed lake depth in metres">
       </label>
     </div>
+    <div class="legend-box">
+      <b>Lakes, wetlands &amp; drains</b>
+      <div class="legend-grid">
+        <div class="leg-item"><span class="leg-sw" style="background:#1d6fa5"></span><span>Existing lakes (${ex?.features?.length ?? 0})</span></div>
+        <div class="leg-item"><span class="leg-sw" style="background:#8b4513"></span><span>Lost / encroached (${lost?.features?.length ?? 0})</span></div>
+        <div class="leg-item"><span class="leg-sw" style="background:#0096a0"></span><span>Wetlands (${wet?.features?.length ?? 0})</span></div>
+        <div class="leg-item"><span class="leg-ln" style="background:#2b6f9e"></span><span>Primary drains (${pd?.features?.length ?? 0})</span></div>
+        <div class="leg-item"><span class="leg-ln" style="background:#5a9bd4"></span><span>Secondary drains (${sd?.features?.length ?? 0})</span></div>
+      </div>
+    </div>
     <div class="kpis">
       <div class="kpi"><b>${fmt(pd?.features?.length)}</b><span>primary drains (${fmt(pdKm, 1)} km)</span></div>
       <div class="kpi"><b>${fmt(sd?.features?.length)}</b><span>secondary drains (${fmt(sdKm, 1)} km)</span></div>
-      <div class="kpi"><b>${fmt(exCnt)}</b><span>existing lakes inside valley (${fmt(exHa, 1)} ha; ${fmt(exBufHa, 1)} ha w/ buffer)</span></div>
-      <div class="kpi"><b>${fmt(lostCnt)}</b><span>lost lakes inside valley (${fmt(lostHa, 1)} ha; ${fmt(lostBufHa, 1)} ha w/ buffer)</span></div>
+      <div class="kpi"><b>${fmt(exCnt)}</b><span>existing lakes inside (${fmt(exHa, 1)} ha; ${fmt(exBufHa, 1)} ha w/ buffer)</span></div>
+      <div class="kpi"><b>${fmt(lostCnt)}</b><span>lost lakes inside (${fmt(lostHa, 1)} ha; ${fmt(lostBufHa, 1)} ha w/ buffer)</span></div>
     </div>
     <div class="stopcard" id="st-sdg"></div>
-    <p class="muted">Switch to <b>Explorer</b> and click any drain or lake for its drain ID, sub-valley (<code>VV_1</code> / <code>VV_2</code>), ward, and length.</p>`;
+    <p class="muted">Click any lake or wetland on the map for details, or zoom in to see lake centroid names.</p>`;
 
   const updateDepth = () => {
     const d = +box.querySelector('#st-depth').value;

@@ -471,12 +471,17 @@ def build_mod_extra_layers(vrish_geom, vrish_buf):
                 continue
             p = f["properties"]
             area_ha = round(gm.area * 111.32 * 108.5 * 100, 2)
+            pt_in = gm.centroid
+            if not gm.contains(pt_in):
+                pt_in = gm.representative_point()
             out.append(feature(gm.simplify(0.00005, preserve_topology=True), {
                 "name": p.get("name") or ("Lost Lake" if is_lost else "Existing Lake"),
                 "year": p.get("year"),
                 "status": p.get("status") or p.get("Status") or ("Lost" if is_lost else "Existing"),
                 "custodian": p.get("custodian"),
                 "area_ha": area_ha,
+                "label_lon": round(pt_in.x, 5),
+                "label_lat": round(pt_in.y, 5),
                 "in_vrishabhavati": vrish_geom.intersects(gm),
             }))
         return out
