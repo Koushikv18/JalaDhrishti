@@ -172,6 +172,17 @@ with sync_playwright() as p:
     check("What am I looking at?" in pg.inner_text("#panel"), "explorer: opens with What-am-I-looking-at box")
     pg.click(".lens-btn[data-lens='lakes']")
     check("69 lakes alive today" in pg.inner_text("#lens-desc") and pg.locator("#map-legend").is_visible(), "explorer: lens updates map and legend")
+    desk_spacing_ok = pg.evaluate("""() => {
+      const box = sel => document.querySelector(sel)?.getBoundingClientRect();
+      const leg = box('#map-legend');
+      const att = box('.maplibregl-ctrl-attrib');
+      const nav = box('.maplibregl-ctrl-bottom-right .maplibregl-ctrl-group');
+      const ctl = box('.mapctl');
+      const fs = box('.maplibregl-ctrl-fullscreen');
+      const sep = (a, b) => !a || !b || a.right + 4 <= b.left || b.right + 4 <= a.left || a.bottom + 4 <= b.top || b.bottom + 4 <= a.top;
+      return sep(leg, att) && sep(leg, nav) && sep(ctl, fs);
+    }""")
+    check(desk_spacing_ok, "desktop: map guide and (i) info/nav/fullscreen controls are spaced with zero overlap")
     pg.click(".lens-btn[data-lens='drainsto']")
     rv = json.loads((DATA_DIR / "rivers.geojson").read_text())["features"]
     next_ids = {f["properties"]["next"] for f in rv if f["properties"].get("next")}
@@ -597,7 +608,17 @@ with sync_playwright() as p:
     overflow360 = mpg.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
     btn_ok = mpg.evaluate("Array.from(document.querySelectorAll('#nav button')).every(b => b.getBoundingClientRect().height >= 44)")
     leg_collapsed = mpg.evaluate("document.querySelector('#leg-toggle')?.getAttribute('aria-expanded') === 'false'")
-    check(not overflow360 and btn_ok and leg_collapsed, "mobile 360px: zero horizontal overflow, >=44px targets, collapsed legend")
+    mob_spacing_ok = mpg.evaluate("""() => {
+      const box = sel => document.querySelector(sel)?.getBoundingClientRect();
+      const leg = box('#map-legend');
+      const att = box('.maplibregl-ctrl-attrib');
+      const nav = box('.maplibregl-ctrl-bottom-right .maplibregl-ctrl-group');
+      const ctl = box('.mapctl');
+      const fs = box('.maplibregl-ctrl-fullscreen');
+      const sep = (a, b) => !a || !b || a.right + 4 <= b.left || b.right + 4 <= a.left || a.bottom + 4 <= b.top || b.bottom + 4 <= a.top;
+      return sep(leg, att) && sep(leg, nav) && sep(ctl, fs);
+    }""")
+    check(not overflow360 and btn_ok and leg_collapsed and mob_spacing_ok, "mobile 360px: zero horizontal overflow, >=44px targets, collapsed legend, zero control overlap")
 
     mpg.click(".chip-btn[data-quick='3']")
     mpg.wait_for_selector("#start-res-heading", timeout=5000)

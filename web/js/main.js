@@ -185,6 +185,15 @@ const map = new maplibregl.Map({
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
 map.addControl(new maplibregl.FullscreenControl(), 'bottom-left');
+const collapseAttribution = () => {
+  const attrib = map.getContainer().querySelector('.maplibregl-ctrl-attrib');
+  if (attrib) {
+    attrib.removeAttribute('open');
+    attrib.classList.remove('maplibregl-compact-show');
+  }
+};
+collapseAttribution();
+map.once('load', collapseAttribution);
 
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const EMPTY = { type: 'FeatureCollection', features: [] };
