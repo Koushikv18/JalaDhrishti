@@ -55,9 +55,11 @@
     <div id="map-loading" class="map-loading" role="status" aria-live="polite">
       <span id="map-loading-txt">Loading map…</span>
     </div>
-    <button type="button" id="layers-btn" class="mapbtn" aria-expanded="false">Map options</button>
+    <div class="map-top">
+      <button type="button" id="layers-btn" class="mapbtn" aria-expanded="false">Map options</button>
+      <input id="search" class="mapsearch" type="search" placeholder="Search area, ward, lake or drain…" autocomplete="off" aria-label="Search area, ward, lake or drain">
+    </div>
     <div id="layer-panel" class="floating" hidden></div>
-    <input id="search" class="mapsearch" type="search" placeholder="Search area, ward, lake or drain…" autocomplete="off" aria-label="Search area, ward, lake or drain">
     <ul id="search-results" class="floating results" hidden role="listbox" aria-label="Search results"></ul>
     <div class="mapctl">
       <div class="north-arrow" id="north-arrow" aria-label="North points up">N ↑</div>
@@ -67,7 +69,12 @@
     <div id="map-legend" class="floating map-legend" hidden></div>
     <div id="map-note" class="map-note" role="alert" hidden></div>
   </section>
-  <aside id="panel" class="sidepanel" aria-live="polite"></aside>
+  <div class="sidecol">
+    <div class="mob-pane-bar">
+      <button type="button" id="mob-pane-btn" class="btn ghost mob-pane-btn" aria-expanded="false">⤢ Expand reading panel</button>
+    </div>
+    <aside id="panel" class="sidepanel" aria-live="polite"></aside>
+  </div>
 </main>
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>

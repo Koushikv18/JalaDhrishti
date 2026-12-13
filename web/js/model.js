@@ -65,8 +65,9 @@ export const DEFAULT_ASSUMPTIONS = {
 };
 
 export function toAssumptionsMap(assumptionsJson) {
+  if (!assumptionsJson) return { ...DEFAULT_ASSUMPTIONS };
+  if (assumptionsJson.__resolved) return assumptionsJson;
   const out = { ...DEFAULT_ASSUMPTIONS };
-  if (!assumptionsJson) return out;
   if (Array.isArray(assumptionsJson.items)) {
     for (const it of assumptionsJson.items) {
       if (it?.id && Number.isFinite(Number(it.value))) out[it.id] = Number(it.value);
@@ -171,13 +172,29 @@ export function evaluateDrainDeficits(drainCapacityGeojson, { rainMm = 90, sewag
     };
   });
 
+  const reachAggCapML = computeReachAggCapML(drainCapacityData, stormH);
+  return { segments, reachAggCapML, sewageSharePct: sewPct };
+}
+
+export function computeReachAggCapML(drainCapacityData, assumptions = null) {
+  const feats = drainCapacityData?.features || [];
+  if (!feats.length) return null;
+  const a = toAssumptionsMap(assumptions);
+  const reachMaxCleanM3s = new Map();
+  for (const f of feats) {
+    const p = f.properties;
+    if (p?.reach_id == null) continue;
+    const baseCap = Number(p.capacity_m3s) || 0;
+    const cleanQ = baseCap / Math.max(0.05, Number(p.silt_factor) || 1.0);
+    const prev = reachMaxCleanM3s.get(p.reach_id) || 0;
+    if (cleanQ > prev) reachMaxCleanM3s.set(p.reach_id, cleanQ);
+  }
   const reachAggCapML = new Map();
-  const volFactorML = Math.max(0.25, stormH) * 3.6;
+  const volFactorML = Math.max(0.25, a.storm_duration_h) * 3.6;
   for (const [rid, cleanQ] of reachMaxCleanM3s.entries()) {
     if (cleanQ > 0) reachAggCapML.set(rid, cleanQ * volFactorML);
   }
-
-  return { segments, reachAggCapML, sewageSharePct: sewPct };
+  return reachAggCapML;
 }
 
 export function buildCascadeGraph(casc) {
@@ -255,6 +272,7 @@ export function runWaterBalance(casc, graph, opts = {}) {
     assumptions = null,
     encroachedReaches = null,
     drainCapacityData = null,
+    precomputedReachCapML = null,
     sewageSharePct = null,
     confirmedObstructionsByReach = null,
     corridorMode = null,
@@ -274,9 +292,8 @@ export function runWaterBalance(casc, graph, opts = {}) {
   const a = toAssumptionsMap(assumptions);
   const sewPct = sewageSharePct != null ? Math.max(0, Math.min(80, Number(sewageSharePct))) : a.sewage_share_pct;
   const sewMult = Math.max(0, 1 - sewPct / 100);
-  const reachAggCapML = drainCapacityData
-    ? evaluateDrainDeficits(drainCapacityData, { rainMm, sewageSharePct: sewPct, assumptions }).reachAggCapML
-    : null;
+  const reachAggCapML = precomputedReachCapML
+    || (drainCapacityData ? computeReachAggCapML(drainCapacityData, a) : null);
   const { byId, kids, topoOrder } = graph;
   const downHops = new Map();
   if (blockId && byId.has(blockId)) {

@@ -1,5 +1,5 @@
 // AQUA CASCADE constrained Plan Generator (pure ES module; runs in browser and Node)
-import { toAssumptionsMap, aggregateInterventions, runWaterBalance } from './model.js';
+import { toAssumptionsMap, aggregateInterventions, computeReachAggCapML, runWaterBalance } from './model.js';
 
 export const CREW_TYPES = [
   'desilting_crew',
@@ -369,17 +369,28 @@ function getEncroachedSet(catalogue) {
   return new Set(catalogue.filter(c => c.type === 'encroachment_removal').map(c => c.reach));
 }
 
+function resolveAssumptions(assumptionsJson) {
+  const m = toAssumptionsMap(assumptionsJson);
+  if (m.__resolved) return m;
+  Object.defineProperty(m, '__resolved', { value: true });
+  return m;
+}
+
 export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstraints = {}) {
-  const constraints = normalizeConstraints(rawConstraints, assumptionsJson);
+  const resolvedAssump = resolveAssumptions(assumptionsJson);
+  const constraints = normalizeConstraints(rawConstraints, resolvedAssump);
   const byId = new Map(catalogue.map(c => [c.id, c]));
   const encroachedReaches = getEncroachedSet(catalogue);
+  const precomputedReachCapML = rawConstraints.precomputedReachCapML
+    || (constraints.drainCapacityData ? computeReachAggCapML(constraints.drainCapacityData, resolvedAssump) : null);
   const simBaseArgs = {
     rainMm: constraints.rainMm,
     blockId: constraints.blockId,
     depthM: constraints.depthM,
-    assumptions: assumptionsJson,
+    assumptions: resolvedAssump,
     encroachedReaches,
     drainCapacityData: constraints.drainCapacityData,
+    precomputedReachCapML,
     sewageSharePct: constraints.sewageSharePct,
     confirmedObstructionsByReach: constraints.confirmedObstructionsByReach,
     corridorMode: constraints.corridorMode,
@@ -423,7 +434,7 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
 
   let curSim = runWaterBalance(casc, graph, {
     ...simBaseArgs,
-    ...aggregateInterventions(selected, assumptionsJson),
+    ...aggregateInterventions(selected, resolvedAssump),
   });
 
   // Track sub-basins for optional spread balance
@@ -464,7 +475,7 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
       if (!trialSim) {
         trialSim = runWaterBalance(casc, graph, {
           ...simBaseArgs,
-          ...aggregateInterventions([...selected, ...bundle], assumptionsJson),
+          ...aggregateInterventions([...selected, ...bundle], resolvedAssump),
         });
         evalCache.set(cacheKey, trialSim);
       }
@@ -553,7 +564,7 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
     const sItem = finalSched.schedule[i];
     const prefixSim = runWaterBalance(casc, graph, {
       ...simBaseArgs,
-      ...aggregateInterventions(finalSched.schedule.slice(0, i + 1), assumptionsJson),
+      ...aggregateInterventions(finalSched.schedule.slice(0, i + 1), resolvedAssump),
     });
     const stepSavedML = round2(prevSim.totalOverflowML - prefixSim.totalOverflowML);
     let maxDownInc = 0;
@@ -713,16 +724,20 @@ export function optimisePlan(casc, graph, catalogue, assumptionsJson, rawConstra
 }
 
 export function runBaselines(casc, graph, catalogue, assumptionsJson, rawConstraints = {}, { randomRuns = 200, seed = 42 } = {}) {
-  const constraints = normalizeConstraints(rawConstraints, assumptionsJson);
+  const resolvedAssump = resolveAssumptions(assumptionsJson);
+  const constraints = normalizeConstraints(rawConstraints, resolvedAssump);
   const byId = new Map(catalogue.map(c => [c.id, c]));
   const encroachedReaches = getEncroachedSet(catalogue);
+  const precomputedReachCapML = rawConstraints.precomputedReachCapML
+    || (constraints.drainCapacityData ? computeReachAggCapML(constraints.drainCapacityData, resolvedAssump) : null);
   const simBaseArgs = {
     rainMm: constraints.rainMm,
     blockId: constraints.blockId,
     depthM: constraints.depthM,
-    assumptions: assumptionsJson,
+    assumptions: resolvedAssump,
     encroachedReaches,
     drainCapacityData: constraints.drainCapacityData,
+    precomputedReachCapML,
     sewageSharePct: constraints.sewageSharePct,
     confirmedObstructionsByReach: constraints.confirmedObstructionsByReach,
     corridorMode: constraints.corridorMode,
@@ -744,7 +759,7 @@ export function runBaselines(casc, graph, catalogue, assumptionsJson, rawConstra
       naiveCost += item.cost;
     }
   }
-  const naiveSim = runWaterBalance(casc, graph, { ...simBaseArgs, ...aggregateInterventions(naiveSel, assumptionsJson) });
+  const naiveSim = runWaterBalance(casc, graph, { ...simBaseArgs, ...aggregateInterventions(naiveSel, resolvedAssump) });
   const bottlenecksFirstAvoidedML = round2(Math.max(0, baseSim.totalOverflowML - naiveSim.totalOverflowML));
 
   // Baseline 2: Average of 200 deterministic seeded random feasible plans
@@ -792,7 +807,7 @@ export function runBaselines(casc, graph, catalogue, assumptionsJson, rawConstra
       cost += item.cost;
     }
 
-    const rSim = runWaterBalance(casc, graph, { ...simBaseArgs, ...aggregateInterventions(picked, assumptionsJson) });
+    const rSim = runWaterBalance(casc, graph, { ...simBaseArgs, ...aggregateInterventions(picked, resolvedAssump) });
     const saved = Math.max(0, baseSim.totalOverflowML - rSim.totalOverflowML);
     randSumML += saved;
     if (saved > randBestML) randBestML = saved;
@@ -809,12 +824,15 @@ export function runBaselines(casc, graph, catalogue, assumptionsJson, rawConstra
 }
 
 export function runBudgetSweep(casc, graph, catalogue, assumptionsJson, rawConstraints = {}, points = 10) {
-  const constraints = normalizeConstraints(rawConstraints, assumptionsJson);
+  const resolvedAssump = resolveAssumptions(assumptionsJson);
+  const constraints = normalizeConstraints(rawConstraints, resolvedAssump);
+  const precomputedReachCapML = rawConstraints.precomputedReachCapML
+    || (constraints.drainCapacityData ? computeReachAggCapML(constraints.drainCapacityData, resolvedAssump) : null);
   const maxBudget = Math.max(20, constraints.budgetLakh * 2);
   const sweep = [];
   for (let i = 0; i < points; i++) {
     const b = round1((i * maxBudget) / Math.max(1, points - 1));
-    const res = optimisePlan(casc, graph, catalogue, assumptionsJson, { ...rawConstraints, budgetLakh: b });
+    const res = optimisePlan(casc, graph, catalogue, resolvedAssump, { ...rawConstraints, budgetLakh: b, precomputedReachCapML });
     sweep.push({
       budgetLakh: b,
       overflowAvoidedML: res.overflowAvoidedML,
