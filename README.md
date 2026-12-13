@@ -1,5 +1,7 @@
 <p align="center"><img src="web/img/logo.png" alt="JalaDrishti" width="360"></p>
 
+<href>https://jaladrishti.netlify.app/</href>
+
 # JalaDrishti · Vrishabhavati Valley Explorer (AQUA CASCADE)
 
 An interactive flood-risk digital twin and hydrological explorer for the **Vrishabhavati valley sub-basin** (Arkavathi / Cauvery basin, Bengaluru, Karnataka; ~285.6 km² across Upper and Lower Vrishabhavati).
